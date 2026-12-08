@@ -46,7 +46,7 @@ class PDFService:
     ) -> Tuple[str, List[Dict[str, any]], int, str]:
         """
         Asynchronously parses an in-memory PDF without blocking the event loop.
-        
+
         Returns:
             Tuple of:
             - full_text (str): All concatenated text.

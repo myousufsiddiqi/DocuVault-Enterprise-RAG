@@ -10,7 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.database import engine, get_db, init_db_extensions, close_db_connection
+from app.database import close_db_connection, get_db, init_db_extensions
 from app.api.v1.router import api_v1_router
 
 # Structured Logging Configuration
@@ -34,9 +34,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as exc:
         logger.critical("Fatal error connecting to database on startup: %s", exc, exc_info=True)
         # In production container startup, allow healthcheck to track DB recovery
-    
+
     yield
-    
+
     logger.info("Initiating application graceful shutdown...")
     await close_db_connection()
 

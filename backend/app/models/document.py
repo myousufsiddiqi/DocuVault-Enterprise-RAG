@@ -4,6 +4,7 @@ from typing import List, Optional
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     Boolean,
+    Computed,
     DateTime,
     Float,
     ForeignKey,
@@ -11,22 +12,28 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
-    Computed,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.database import Base
 from app.core.config import settings
+from app.database import Base
 
 
 class Document(Base):
-    """Stores master document metadata ingested in-memory."""
+    """Stores master document metadata ingested in-memory with strict tenant isolation."""
+
     __tablename__ = "documents"
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        nullable=False,
+        index=True,
+        default=lambda: uuid.UUID(settings.DEFAULT_TENANT_ID),
     )
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     file_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -37,7 +44,6 @@ class Document(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
-    # Relationships with cascade delete
     chunks: Mapped[List["DocumentChunk"]] = relationship(
         "DocumentChunk", back_populates="document", cascade="all, delete-orphan"
     )
@@ -52,10 +58,17 @@ class DocumentChunk(Base):
     1. Dense Vector (pgvector Vector(384) with HNSW cosine index)
     2. Sparse Keyword (PostgreSQL TSVECTOR with GIN index)
     """
+
     __tablename__ = "document_chunks"
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        nullable=False,
+        index=True,
+        default=lambda: uuid.UUID(settings.DEFAULT_TENANT_ID),
     )
     document_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
@@ -65,12 +78,10 @@ class DocumentChunk(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     token_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
-    # 1. 384-dimensional dense vector for fastembed (BGE-small-en-v1.5)
     embedding: Mapped[Optional[List[float]]] = mapped_column(
         Vector(settings.EMBEDDING_DIM), nullable=True
     )
 
-    # 2. Generated TSVECTOR column for PostgreSQL Full-Text Search
     tsv_content: Mapped[Optional[str]] = mapped_column(
         TSVECTOR,
         Computed("to_tsvector('english', content)", persisted=True),
@@ -81,11 +92,9 @@ class DocumentChunk(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
-    # Relationship back to Document
     document: Mapped["Document"] = relationship("Document", back_populates="chunks")
 
     __table_args__ = (
-        # HNSW index for sub-millisecond Cosine distance vector search
         Index(
             "idx_document_chunks_embedding_hnsw",
             "embedding",
@@ -93,7 +102,6 @@ class DocumentChunk(Base):
             postgresql_with={"m": 16, "ef_construction": 64},
             postgresql_ops={"embedding": "vector_cosine_ops"},
         ),
-        # GIN index for high-speed lexical full-text search
         Index(
             "idx_document_chunks_tsv_gin",
             "tsv_content",
@@ -104,10 +112,17 @@ class DocumentChunk(Base):
 
 class DocumentExtraction(Base):
     """Stores the strictly validated Pydantic extraction output and telemetry."""
+
     __tablename__ = "document_extractions"
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        nullable=False,
+        index=True,
+        default=lambda: uuid.UUID(settings.DEFAULT_TENANT_ID),
     )
     document_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True

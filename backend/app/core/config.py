@@ -7,7 +7,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
-        extra="ignore"
+        extra="ignore",
     )
 
     # Core Application
@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
     DEBUG: bool = True
     API_V1_STR: str = "/api/v1"
+
+    # Multi-Tenancy Default Scope
+    DEFAULT_TENANT_ID: str = "00000000-0000-0000-0000-000000000001"
 
     # CORS Whitelist (accepts string or list)
     CORS_ORIGINS: Union[str, List[str]] = ["http://localhost:4200", "http://127.0.0.1:4200"]
@@ -32,6 +35,11 @@ class Settings(BaseSettings):
     POSTGRES_USER: str = "postgres"
     POSTGRES_PASSWORD: str = "postgres_secure_password"
     POSTGRES_DB: str = "docuvault"
+
+    # Redis (Broker, Ephemeral Upload Buffer & Semantic Cache)
+    REDIS_URL: str = "redis://localhost:6379/0"
+    SEMANTIC_CACHE_THRESHOLD: float = 0.95
+    SEMANTIC_CACHE_TTL_SECONDS: int = 3600
 
     # Async Database Connection Pool Configuration
     DATABASE_POOL_SIZE: int = 20
@@ -52,13 +60,13 @@ class Settings(BaseSettings):
 
     # Track A: LLM Structured Extraction (100% Free Groq Cloud Tier)
     EXTRACTION_PROVIDER: str = "groq"
-    GROQ_API_KEY: str = ""  # Populated from .env (User will provide this key)
-    GROQ_EXTRACTION_MODEL: str = "llama-3.3-70b-versatile"
+    GROQ_API_KEY: str = ""
+    GROQ_EXTRACTION_MODEL: str = "openai/gpt-oss-120b"
 
     # Track B: Vector Embeddings (100% Free Local FastEmbed - Zero API Keys, Zero Cost)
     EMBEDDING_PROVIDER: str = "fastembed"
     EMBEDDING_MODEL: str = "BAAI/bge-small-en-v1.5"
-    EMBEDDING_DIM: int = 384  # Fast, lightweight 384-dimensional dense vectors
+    EMBEDDING_DIM: int = 384
 
     # Track B: Cross-Encoder Reranker (100% Free Local FlashRank - Zero API Keys, Zero Cost)
     RERANK_PROVIDER: str = "flashrank"
@@ -68,7 +76,6 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: str = ""
     OPENAI_EXTRACTION_MODEL: str = "gpt-4o-mini"
     COHERE_API_KEY: str = ""
-    COHERE_RERANK_MODEL: str = "rerank-english-v3.0"
 
 
 settings = Settings()

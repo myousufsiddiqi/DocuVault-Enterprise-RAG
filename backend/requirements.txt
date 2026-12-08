@@ -12,6 +12,10 @@ asyncpg>=0.29.0
 pgvector>=0.3.3
 alembic>=1.13.2
 
+# Task Queue & In-Memory Redis Buffering
+celery>=5.4.0
+redis>=5.0.0
+
 # PDF Ingestion & Streaming (In-Memory Processing)
 pymupdf>=1.24.10
 

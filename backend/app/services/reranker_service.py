@@ -41,12 +41,12 @@ class RerankerService:
     ) -> List[Dict[str, any]]:
         """
         Asynchronously reranks a list of candidate chunks.
-        
+
         Args:
             query: The search query string.
             candidates: List of candidate chunk dicts (must contain 'id' and 'text').
             top_k: Number of top-ranked items to return.
-            
+
         Returns:
             List of reranked candidate dicts with added 'score' field.
         """

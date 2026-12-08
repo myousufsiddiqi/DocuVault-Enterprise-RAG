@@ -1,5 +1,6 @@
 import logging
 from typing import AsyncGenerator
+from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncAttrs,
@@ -38,10 +39,23 @@ AsyncSessionLocal: async_sessionmaker[AsyncSession] = async_sessionmaker(
 # 3. Modern Declarative Base with Async Attribute Support
 class Base(AsyncAttrs, DeclarativeBase):
     """Base class for all SQLAlchemy ORM models in DocuVault AI."""
+
     pass
 
 
-# 4. Dependency Injection Provider for FastAPI Routes
+# 4. Row-Level Multi-Tenant Context Scoping
+async def set_session_tenant(session: AsyncSession, tenant_id: UUID) -> None:
+    """
+    Sets the PostgreSQL transaction-local tenant context variable safely using set_config().
+    Guaranteed to reset automatically when the transaction finishes (is_local = true).
+    """
+    await session.execute(
+        text("SELECT set_config('app.current_tenant_id', :tenant_id, true);"),
+        {"tenant_id": str(tenant_id)},
+    )
+
+
+# 5. Dependency Injection Provider for FastAPI Routes
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     """
     Yields an asynchronous database session.
@@ -58,7 +72,7 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
             await session.close()
 
 
-# 5. Database Initialization & Extension Management
+# 6. Database Initialization & Extension Management
 async def init_db_extensions() -> None:
     """
     Verifies database connectivity, enables pgvector, and creates all tables/indexes.
@@ -67,16 +81,13 @@ async def init_db_extensions() -> None:
     # Import models locally to guarantee they are registered with Base metadata
     from app.models.document import Document, DocumentChunk, DocumentExtraction  # noqa: F401
 
-    logger.info("Initializing database connection and pgvector extension...")
+    logger.info("Initializing database connection, pgvector extension, and multi-tenant schema...")
     async with engine.begin() as conn:
-        # 1. Enable pgvector extension
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector;"))
-        
-        # 2. Automatically create tables and indexes (HNSW & GIN)
+
         logger.info("Ensuring all relational tables and vector indexes exist...")
         await conn.run_sync(Base.metadata.create_all)
-        
-        # 3. Verify vector extension availability
+
         result = await conn.execute(
             text("SELECT extname, extversion FROM pg_extension WHERE extname = 'vector';")
         )

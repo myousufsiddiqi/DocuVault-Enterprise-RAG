@@ -1,10 +1,11 @@
 version: "3.9"
 
 services:
+  # 1. PostgreSQL 16 with pgvector Extension
   db:
     image: pgvector/pgvector:pg16
     container_name: docuvault_pgvector
-    restart: always
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_secure_password}
@@ -20,42 +21,89 @@ services:
       retries: 5
       start_period: 10s
     networks:
-      - docuvault_net
+      - docuvault_network
 
+  # 2. Redis 7 (In-Memory Buffer & Celery Broker)
+  redis:
+    image: redis:7-alpine
+    container_name: docuvault_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - docuvault_network
+
+  # 3. FastAPI Asynchronous API Gateway
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
     container_name: docuvault_backend
     restart: unless-stopped
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
     ports:
       - "8000:8000"
     environment:
-      - ENVIRONMENT=development
-      - DEBUG=True
+      - ENVIRONMENT=production
+      - DEBUG=False
       - POSTGRES_SERVER=db
       - POSTGRES_PORT=5432
       - POSTGRES_USER=${POSTGRES_USER:-postgres}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres_secure_password}
       - POSTGRES_DB=${POSTGRES_DB:-docuvault}
+      - REDIS_URL=redis://redis:6379/0
       - CORS_ORIGINS=http://localhost:4200,http://127.0.0.1:4200
-      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - COHERE_API_KEY=${COHERE_API_KEY:-}
-    volumes:
-      - ./backend:/app
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     networks:
-      - docuvault_net
+      - docuvault_network
+
+  # 4. Celery Distributed Background Worker
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: docuvault_worker
+    restart: unless-stopped
+    command: celery -A app.core.celery_app.celery_app worker --loglevel=info --concurrency=4
+    environment:
+      - ENVIRONMENT=production
+      - DEBUG=False
+      - POSTGRES_SERVER=db
+      - POSTGRES_PORT=5432
+      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres_secure_password}
+      - POSTGRES_DB=${POSTGRES_DB:-docuvault}
+      - REDIS_URL=redis://redis:6379/0
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - docuvault_network
 
 volumes:
   pgdata:
     name: docuvault_pgdata
+  redis_data:
+    name: docuvault_redis_data
 
 networks:
-  docuvault_net:
+  docuvault_network:
     name: docuvault_network
     driver: bridge

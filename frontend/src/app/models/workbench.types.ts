@@ -30,20 +30,40 @@ export interface IngestTelemetry {
   extraction_time_ms: number;
   extraction_retries: number;
   total_time_ms: number;
-  estimated_prompt_tokens: number;
-  estimated_completion_tokens: number;
-  cost_usd: number;
+  estimated_prompt_tokens?: number;
+  estimated_completion_tokens?: number;
+  cost_usd?: number;
 }
 
 export interface IngestResponse {
   document_id: string;
+  tenant_id?: string;
   filename: string;
   file_size_bytes: number;
   page_count: number;
   total_chunks: number;
   extraction: InvoiceExtraction;
-  extraction_validation_passed: boolean;
+  extraction_validation_passed?: boolean;
+  validation_passed?: boolean;
   telemetry: IngestTelemetry;
+}
+
+export interface AsyncIngestResponse {
+  task_id: string;
+  tenant_id: string;
+  filename: string;
+  file_size_bytes: number;
+  status: string;
+  message: string;
+}
+
+export interface TaskStatusResponse {
+  task_id: string;
+  status: 'PENDING' | 'PROCESSING' | 'SUCCESS' | 'FAILURE' | string;
+  step?: string;
+  progress_percent?: number;
+  result?: IngestResponse;
+  error?: string;
 }
 
 export interface ChunkSearchResult {
@@ -72,6 +92,7 @@ export interface SearchResponse {
   query: string;
   mode: SearchMode;
   rerank_applied: boolean;
+  cache_hit?: boolean;
   total_candidates_retrieved: number;
   results: ChunkSearchResult[];
   telemetry: SearchTelemetry;

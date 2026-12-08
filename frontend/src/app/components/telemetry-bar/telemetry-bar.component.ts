@@ -24,7 +24,7 @@ import { WorkbenchStateService } from '../../services/workbench-state.service';
         <!-- 100% Free Badge -->
         <div class="flex items-center px-2.5 py-1 rounded-md bg-emerald-950/60 border border-emerald-800 text-emerald-400">
           <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse mr-2"></span>
-          Mode: 100% Free Tier ($0.00)
+          Mode: 100% Free Tier (\$0.00)
         </div>
 
         <!-- Latency Telemetry -->
@@ -45,7 +45,7 @@ import { WorkbenchStateService } from '../../services/workbench-state.service';
           <!-- Ingest Tokens -->
           <div class="flex items-center px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-300">
             <span class="text-slate-500 mr-1.5">Tokens:</span>
-            <span class="text-slate-200">{{ doc.telemetry.estimated_prompt_tokens }} in / {{ doc.telemetry.estimated_completion_tokens }} out</span>
+            <span class="text-slate-200">{{ doc.telemetry.estimated_prompt_tokens ?? 0 }} in / {{ doc.telemetry.estimated_completion_tokens ?? 0 }} out</span>
           </div>
         }
 

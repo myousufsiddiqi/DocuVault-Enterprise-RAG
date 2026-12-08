@@ -48,27 +48,28 @@ import { WorkbenchStateService } from '../../services/workbench-state.service';
       <!-- Main Inspector Content -->
       @if (state.activeDocument(); as doc) {
         <div class="mt-4 flex-1 flex flex-col space-y-4 overflow-hidden">
-          
           <!-- Mathematical Validation Status Banner -->
           <div
-            [class]="doc.extraction_validation_passed 
-              ? 'bg-emerald-950/40 border-emerald-800/80 text-emerald-300' 
+            [class]="state.validationPassed()
+              ? 'bg-emerald-950/40 border-emerald-800/80 text-emerald-300'
               : 'bg-amber-950/40 border-amber-800/80 text-amber-300'"
             class="p-3 rounded-lg border text-xs flex items-center justify-between"
           >
             <div class="flex items-center gap-2">
               <span class="text-base font-bold">
-                {{ doc.extraction_validation_passed ? '✓' : '⚠' }}
+                {{ state.validationPassed() ? '✓' : '⚠' }}
               </span>
               <div>
                 <span class="font-semibold">
-                  {{ doc.extraction_validation_passed ? 'Mathematical Reflection Audit Passed' : 'Arithmetic Discrepancy Flagged' }}
+                  {{ state.validationPassed() ? 'Mathematical Reflection Audit Passed' : 'Arithmetic Discrepancy Flagged' }}
                 </span>
                 <p class="text-[11px] opacity-80">
                   @if (doc.telemetry.extraction_retries > 0) {
                     Self-healing reflection loop executed {{ doc.telemetry.extraction_retries }} retry iteration(s) to balance totals.
+                  } @else if (state.validationPassed()) {
+                    All line items sum to subtotal, and subtotal + tax - discount equals grand total on the first inference pass.
                   } @else {
-                    All line items sum to subtotal, and subtotal + tax equals grand total on the first inference pass.
+                    Non-standard document or arithmetic discrepancies detected between line items, taxes, and grand total.
                   }
                 </p>
               </div>
@@ -86,7 +87,7 @@ import { WorkbenchStateService } from '../../services/workbench-state.service';
             </div>
             <div class="p-3 bg-slate-950/60 border border-slate-800 rounded-lg">
               <span class="text-slate-500 uppercase tracking-wider text-[10px] block font-mono">Invoice Date</span>
-              <span class="font-semibold text-slate-200 mt-1 block">{{ doc.extraction.invoice_date }}</span>
+              <span class="font-semibold text-slate-200 mt-1 block">{{ doc.extraction.invoice_date || 'N/A' }}</span>
             </div>
             <div class="p-3 bg-slate-950/60 border border-slate-800 rounded-lg">
               <span class="text-slate-500 uppercase tracking-wider text-[10px] block font-mono">Vendor</span>
@@ -132,6 +133,12 @@ import { WorkbenchStateService } from '../../services/workbench-state.service';
                 <span class="text-slate-500 block">Subtotal:</span>
                 <span class="font-semibold text-slate-300">\${{ doc.extraction.subtotal.toFixed(2) }}</span>
               </div>
+              @if (doc.extraction.discount_amount && doc.extraction.discount_amount > 0) {
+                <div class="text-right">
+                  <span class="text-slate-500 block">Discount:</span>
+                  <span class="font-semibold text-emerald-400">-\${{ doc.extraction.discount_amount.toFixed(2) }}</span>
+                </div>
+              }
               <div class="text-right">
                 <span class="text-slate-500 block">Tax:</span>
                 <span class="font-semibold text-slate-300">\${{ doc.extraction.tax_amount.toFixed(2) }}</span>

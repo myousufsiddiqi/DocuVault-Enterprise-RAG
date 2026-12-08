@@ -1,10 +1,16 @@
+import asyncio
+import json
 import logging
+import math
 import time
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from uuid import UUID
+import redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
+from app.database import set_session_tenant
 from app.schemas.search import ChunkSearchResult, SearchMode, SearchResponse, SearchTelemetry
 from app.services.embedding_service import embedding_service
 from app.services.reranker_service import reranker_service
@@ -12,57 +18,148 @@ from app.services.reranker_service import reranker_service
 logger = logging.getLogger("docuvault.rag")
 
 
+def _cosine_similarity(vec_a: List[float], vec_b: List[float]) -> float:
+    """Computes cosine similarity between two equal-length dense vectors."""
+    if not vec_a or not vec_b or len(vec_a) != len(vec_b):
+        return 0.0
+    dot = sum(a * b for a, b in zip(vec_a, vec_b))
+    norm_a = math.sqrt(sum(a * a for a in vec_a))
+    norm_b = math.sqrt(sum(b * b for b in vec_b))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return dot / (norm_a * norm_b)
+
+
 class RAGService:
     """
     Track B: Enterprise Hybrid RAG Engine.
-    Executes dense pgvector Cosine similarity + sparse PostgreSQL Full-Text Search,
-    merges scores via Reciprocal Rank Fusion (RRF k=60), and refines with FlashRank Cross-Encoder.
+    Executes Redis semantic caching (>0.95 similarity), dense pgvector Cosine similarity,
+    sparse PostgreSQL Full-Text Search, Reciprocal Rank Fusion (RRF k=60),
+    and local FlashRank Cross-Encoder reranking with strict tenant isolation.
     """
+
+    def _get_redis(self) -> Optional[redis.Redis]:
+        try:
+            return redis.from_url(settings.REDIS_URL, decode_responses=True, socket_connect_timeout=1)
+        except Exception:
+            return None
+
+    def _check_semantic_cache_sync(
+        self,
+        cache_scope: str,
+        query_embedding: List[float],
+    ) -> Optional[Dict[str, Any]]:
+        client = self._get_redis()
+        if client is None:
+            return None
+        try:
+            entries = client.lrange(cache_scope, 0, 24)
+            for raw_entry in entries:
+                entry = json.loads(raw_entry)
+                sim = _cosine_similarity(query_embedding, entry.get("embedding", []))
+                if sim >= settings.SEMANTIC_CACHE_THRESHOLD:
+                    return entry.get("response")
+        except Exception as exc:
+            logger.debug("Semantic cache lookup skipped: %s", exc)
+        return None
+
+    def _store_semantic_cache_sync(
+        self,
+        cache_scope: str,
+        query_embedding: List[float],
+        response_dict: Dict[str, Any],
+    ) -> None:
+        client = self._get_redis()
+        if client is None:
+            return
+        try:
+            payload = json.dumps({"embedding": query_embedding, "response": response_dict})
+            client.lpush(cache_scope, payload)
+            client.ltrim(cache_scope, 0, 24)
+            client.expire(cache_scope, settings.SEMANTIC_CACHE_TTL_SECONDS)
+        except Exception as exc:
+            logger.debug("Semantic cache write skipped: %s", exc)
 
     async def execute_search(
         self,
         db: AsyncSession,
         query: str,
+        tenant_id: Optional[UUID] = None,
         mode: SearchMode = SearchMode.HYBRID,
         document_id: Optional[UUID] = None,
         top_k: int = 5,
         rerank: bool = True,
+        use_semantic_cache: bool = True,
     ) -> SearchResponse:
         """
-        Executes multi-stage search with live telemetry timing.
+        Executes multi-stage hybrid search with tenant isolation, semantic caching,
+        and live telemetry timing.
         """
         start_total = time.perf_counter()
         telemetry = SearchTelemetry()
+        active_tenant = tenant_id or UUID(settings.DEFAULT_TENANT_ID)
 
-        vector_results: List[Dict[str, any]] = []
-        keyword_results: List[Dict[str, any]] = []
+        # Enforce Row-Level Security tenant variable on the transaction
+        await set_session_tenant(db, active_tenant)
 
-        filter_clause = "AND c.document_id = :doc_id" if document_id else ""
-        query_params = {"limit": top_k * 4}
+        cache_scope = (
+            f"semantic_cache:{active_tenant}:{mode.value}:{document_id or 'all'}:{top_k}:{int(rerank)}"
+        )
+
+        # Precompute query embedding if needed for semantic cache or dense search
+        query_embedding: Optional[List[float]] = None
+        if use_semantic_cache or mode in (SearchMode.HYBRID, SearchMode.VECTOR):
+            query_embedding = await embedding_service.generate_query_embedding(query)
+
+        # ---------------------------------------------------------
+        # STAGE 0: Redis Semantic Cache (>0.95 Cosine Similarity)
+        # ---------------------------------------------------------
+        if use_semantic_cache and query_embedding is not None:
+            cached = await asyncio.to_thread(
+                self._check_semantic_cache_sync, cache_scope, query_embedding
+            )
+            if cached:
+                cached["cache_hit"] = True
+                cached["query"] = query
+                cached["telemetry"]["total_time_ms"] = round(
+                    (time.perf_counter() - start_total) * 1000.0, 2
+                )
+                return SearchResponse(**cached)
+
+        vector_results: List[Dict[str, Any]] = []
+        keyword_results: List[Dict[str, Any]] = []
+
+        filter_clauses = ["c.tenant_id = :tenant_id"]
+        query_params: Dict[str, Any] = {
+            "limit": top_k * 4,
+            "tenant_id": str(active_tenant),
+        }
         if document_id:
+            filter_clauses.append("c.document_id = :doc_id")
             query_params["doc_id"] = str(document_id)
+
+        where_filter = " AND ".join(filter_clauses)
 
         # ---------------------------------------------------------
         # STAGE 1: Dense Vector Search (pgvector Cosine Sim <=> HNSW)
         # ---------------------------------------------------------
-        if mode in (SearchMode.HYBRID, SearchMode.VECTOR):
+        if mode in (SearchMode.HYBRID, SearchMode.VECTOR) and query_embedding is not None:
             start_dense = time.perf_counter()
-            query_embedding = await embedding_service.generate_query_embedding(query)
             query_params["query_vector"] = str(query_embedding)
 
             vector_sql = f"""
-                SELECT 
-                    c.id, 
-                    c.document_id, 
-                    d.filename, 
-                    c.page_number, 
-                    c.chunk_index, 
+                SELECT
+                    c.id,
+                    c.document_id,
+                    d.filename,
+                    c.page_number,
+                    c.chunk_index,
                     c.content,
-                    1 - (c.embedding <=> :query_vector::vector) AS vector_score
+                    1 - (c.embedding <=> CAST(:query_vector AS vector)) AS vector_score
                 FROM document_chunks c
                 JOIN documents d ON c.document_id = d.id
-                WHERE c.embedding IS NOT NULL {filter_clause}
-                ORDER BY c.embedding <=> :query_vector::vector ASC
+                WHERE c.embedding IS NOT NULL AND {where_filter}
+                ORDER BY c.embedding <=> CAST(:query_vector AS vector) ASC
                 LIMIT :limit;
             """
             result = await db.execute(text(vector_sql), query_params)
@@ -75,17 +172,17 @@ class RAGService:
         if mode in (SearchMode.HYBRID, SearchMode.KEYWORD):
             start_sparse = time.perf_counter()
             keyword_sql = f"""
-                SELECT 
-                    c.id, 
-                    c.document_id, 
-                    d.filename, 
-                    c.page_number, 
-                    c.chunk_index, 
+                SELECT
+                    c.id,
+                    c.document_id,
+                    d.filename,
+                    c.page_number,
+                    c.chunk_index,
                     c.content,
                     ts_rank_cd(c.tsv_content, websearch_to_tsquery('english', :search_query)) AS keyword_score
                 FROM document_chunks c
                 JOIN documents d ON c.document_id = d.id
-                WHERE c.tsv_content @@ websearch_to_tsquery('english', :search_query) {filter_clause}
+                WHERE c.tsv_content @@ websearch_to_tsquery('english', :search_query) AND {where_filter}
                 ORDER BY keyword_score DESC
                 LIMIT :limit;
             """
@@ -99,17 +196,15 @@ class RAGService:
         # ---------------------------------------------------------
         start_rrf = time.perf_counter()
         k_constant = 60.0
-        fused_candidates: Dict[UUID, Dict[str, any]] = {}
+        fused_candidates: Dict[UUID, Dict[str, Any]] = {}
 
         if mode == SearchMode.HYBRID:
-            # 1. Map vector ranks
             for rank_idx, item in enumerate(vector_results):
                 cid = item["id"]
                 item["vector_rank"] = rank_idx + 1
                 item["rrf_score"] = 1.0 / (k_constant + rank_idx + 1)
                 fused_candidates[cid] = item
 
-            # 2. Add keyword ranks
             for rank_idx, item in enumerate(keyword_results):
                 cid = item["id"]
                 item["keyword_rank"] = rank_idx + 1
@@ -141,14 +236,13 @@ class RAGService:
             start_rerank = time.perf_counter()
             rerank_candidates = candidate_list[: top_k * 3]
             reranked_output = await reranker_service.rerank(query, rerank_candidates, top_k=top_k)
-            
-            # Map FlashRank relevance scores back to candidate objects
+
             final_list = []
             for item in reranked_output:
                 meta = item["meta"]
                 meta["rerank_score"] = round(float(item["score"]), 4)
                 final_list.append(meta)
-            
+
             rerank_applied = True
             telemetry.rerank_time_ms = (time.perf_counter() - start_rerank) * 1000.0
         else:
@@ -156,7 +250,6 @@ class RAGService:
 
         telemetry.total_time_ms = (time.perf_counter() - start_total) * 1000.0
 
-        # Convert to Pydantic ChunkSearchResult schemas
         search_results: List[ChunkSearchResult] = []
         for idx, item in enumerate(final_list):
             search_results.append(
@@ -167,22 +260,46 @@ class RAGService:
                     page_number=item["page_number"],
                     chunk_index=item["chunk_index"],
                     content=item["content"],
-                    vector_score=round(float(item["vector_score"]), 4) if "vector_score" in item and item["vector_score"] is not None else None,
-                    keyword_score=round(float(item["keyword_score"]), 4) if "keyword_score" in item and item["keyword_score"] is not None else None,
-                    rrf_score=round(float(item["rrf_score"]), 5) if "rrf_score" in item and item["rrf_score"] is not None else None,
+                    vector_score=(
+                        round(float(item["vector_score"]), 4)
+                        if item.get("vector_score") is not None
+                        else None
+                    ),
+                    keyword_score=(
+                        round(float(item["keyword_score"]), 4)
+                        if item.get("keyword_score") is not None
+                        else None
+                    ),
+                    rrf_score=(
+                        round(float(item["rrf_score"]), 5)
+                        if item.get("rrf_score") is not None
+                        else None
+                    ),
                     rerank_score=item.get("rerank_score"),
                     final_rank=idx + 1,
                 )
             )
 
-        return SearchResponse(
+        response = SearchResponse(
             query=query,
             mode=mode,
             rerank_applied=rerank_applied,
+            cache_hit=False,
             total_candidates_retrieved=len(candidate_list),
             results=search_results,
             telemetry=telemetry,
         )
+
+        # Populate semantic cache asynchronously if enabled and results were found
+        if use_semantic_cache and query_embedding is not None and search_results:
+            await asyncio.to_thread(
+                self._store_semantic_cache_sync,
+                cache_scope,
+                query_embedding,
+                response.model_dump(mode="json"),
+            )
+
+        return response
 
 
 rag_service = RAGService()

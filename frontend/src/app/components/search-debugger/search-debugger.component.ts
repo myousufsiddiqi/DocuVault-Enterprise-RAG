@@ -2,7 +2,6 @@ import { Component, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { WorkbenchStateService } from '../../services/workbench-state.service';
-import { SearchMode } from '../../models/workbench.types';
 
 @Component({
   selector: 'app-search-debugger',
@@ -83,8 +82,8 @@ import { SearchMode } from '../../models/workbench.types';
         </button>
       </div>
 
-      <!-- Retrieval Pipeline Controls (Top-K & FlashRank Reranker Toggle) -->
-      <div class="flex flex-wrap items-center justify-between text-xs text-slate-400 border-t border-slate-800/80 pt-3 mb-4">
+      <!-- Retrieval Pipeline Controls -->
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 border-t border-slate-800/80 pt-3 mb-4">
         <div class="flex items-center gap-4">
           <label class="flex items-center gap-2 cursor-pointer">
             <input
@@ -95,17 +94,32 @@ import { SearchMode } from '../../models/workbench.types';
             />
             <span class="text-slate-300">Local FlashRank Cross-Encoder</span>
           </label>
+          <label class="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              [checked]="state.semanticCacheEnabled()"
+              (change)="state.toggleSemanticCache()"
+              class="rounded bg-slate-800 border-slate-700 text-emerald-600 focus:ring-0 focus:ring-offset-0"
+            />
+            <span class="text-slate-300">Redis Semantic Cache</span>
+          </label>
         </div>
 
         @if (state.searchTelemetry(); as tel) {
-          <div class="flex items-center gap-3 font-mono text-[11px] text-slate-400">
-            <span>Dense: <b class="text-slate-300">{{ tel.dense_time_ms.toFixed(1) }}ms</b></span>
-            <span>•</span>
-            <span>Sparse: <b class="text-slate-300">{{ tel.sparse_time_ms.toFixed(1) }}ms</b></span>
-            <span>•</span>
-            <span>RRF: <b class="text-slate-300">{{ tel.rrf_time_ms.toFixed(1) }}ms</b></span>
-            <span>•</span>
-            <span>Rerank: <b class="text-slate-300">{{ tel.rerank_time_ms.toFixed(1) }}ms</b></span>
+          <div class="flex items-center gap-2 font-mono text-[11px] text-slate-400">
+            @if (state.lastSearchCacheHit()) {
+              <span class="px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-700 text-emerald-300 font-bold">
+                CACHE HIT ({{ tel.total_time_ms.toFixed(1) }}ms)
+              </span>
+            } @else {
+              <span>Dense: <b class="text-slate-300">{{ tel.dense_time_ms.toFixed(1) }}ms</b></span>
+              <span>•</span>
+              <span>Sparse: <b class="text-slate-300">{{ tel.sparse_time_ms.toFixed(1) }}ms</b></span>
+              <span>•</span>
+              <span>RRF: <b class="text-slate-300">{{ tel.rrf_time_ms.toFixed(1) }}ms</b></span>
+              <span>•</span>
+              <span>Rerank: <b class="text-slate-300">{{ tel.rerank_time_ms.toFixed(1) }}ms</b></span>
+            }
           </div>
         }
       </div>

@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 
 class SearchMode(str, Enum):
     """Supported retrieval search modes."""
+
     HYBRID = "hybrid"
     VECTOR = "vector"
     KEYWORD = "keyword"
@@ -13,22 +14,28 @@ class SearchMode(str, Enum):
 
 class SearchRequest(BaseModel):
     """Payload for POST /api/v1/documents/search."""
+
     query: str = Field(min_length=1, max_length=1000, description="User search query or question")
     mode: SearchMode = Field(default=SearchMode.HYBRID, description="Retrieval mode: hybrid, vector, or keyword")
+    tenant_id: Optional[UUID] = Field(default=None, description="Tenant UUID for multi-tenant isolation")
     document_id: Optional[UUID] = Field(default=None, description="Filter search to a specific document UUID")
     top_k: int = Field(default=5, ge=1, le=50, description="Number of final results to return")
     rerank: bool = Field(default=True, description="Whether to apply the Cross-Encoder reranker")
+    use_semantic_cache: bool = Field(
+        default=True, description="Whether to check Redis semantic vector cache (>0.95 cosine similarity)"
+    )
 
 
 class ChunkSearchResult(BaseModel):
     """Represents a single ranked retrieved document chunk with citations and multi-stage scores."""
+
     chunk_id: UUID
     document_id: UUID
     filename: str
     page_number: int
     chunk_index: int
     content: str
-    
+
     # Retrieval Scores for Debugging in Frontend
     vector_score: Optional[float] = Field(default=None, description="Dense Cosine similarity score [0..1]")
     keyword_score: Optional[float] = Field(default=None, description="PostgreSQL Full-Text Search ts_rank_cd score")
@@ -39,6 +46,7 @@ class ChunkSearchResult(BaseModel):
 
 class SearchTelemetry(BaseModel):
     """Fine-grained latency metrics for search execution stages."""
+
     dense_time_ms: float = 0.0
     sparse_time_ms: float = 0.0
     rrf_time_ms: float = 0.0
@@ -48,9 +56,11 @@ class SearchTelemetry(BaseModel):
 
 class SearchResponse(BaseModel):
     """Complete response payload for POST /api/v1/documents/search."""
+
     query: str
     mode: SearchMode
     rerank_applied: bool
+    cache_hit: bool = False
     total_candidates_retrieved: int
     results: List[ChunkSearchResult]
     telemetry: SearchTelemetry

@@ -37,16 +37,22 @@ import { WorkbenchStateService } from '../../services/workbench-state.service';
         />
 
         @if (state.isIngesting()) {
-          <!-- Ingestion Spinner Animation -->
-          <div class="flex flex-col items-center justify-center py-4">
+          <!-- Async Worker Progress Indicator -->
+          <div class="flex flex-col items-center justify-center py-3 w-full max-w-sm mx-auto">
             <div class="w-10 h-10 border-4 border-indigo-500/20 border-t-indigo-500 rounded-full animate-spin mb-3"></div>
-            <p class="text-sm font-medium text-slate-200">Processing Document In-Memory...</p>
-            <p class="text-xs text-slate-400 mt-1">Parsing PyMuPDF → Pydantic Reflection Loop → FastEmbed 384d Embeddings</p>
+            <p class="text-sm font-medium text-slate-200">{{ state.ingestStep() || 'Processing Document In-Memory...' }}</p>
+            <div class="w-full bg-slate-800 rounded-full h-1.5 mt-3 overflow-hidden">
+              <div
+                class="bg-indigo-500 h-1.5 rounded-full transition-all duration-300"
+                [style.width.%]="state.ingestProgress()"
+              ></div>
+            </div>
+            <p class="text-[11px] text-slate-400 font-mono mt-1.5">{{ state.ingestProgress() }}% • Redis RAM → Celery Worker → pgvector</p>
           </div>
         } @else {
           <!-- Upload Prompt -->
           <div class="flex flex-col items-center justify-center">
-            <div class="w-12 h-12 rounded-full bg-slate-800 flex items-center justify-center text-slate-400 mb-3 group-hover:scale-105 transition-transform">
+            <div class="w-12 h-12 rounded-full bg-slate-800 flex items-center justify-center text-slate-400 mb-3">
               <svg class="w-6 h-6 text-indigo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
               </svg>
@@ -54,7 +60,7 @@ import { WorkbenchStateService } from '../../services/workbench-state.service';
             <p class="text-sm font-medium text-slate-300">
               Drag & drop enterprise PDF here, or <span class="text-indigo-400 underline">browse</span>
             </p>
-            <p class="text-xs text-slate-500 mt-1">Invoices, financial reports, vendor statements</p>
+            <p class="text-xs text-slate-500 mt-1">Invoices, financial reports, vendor statements (Max 30 MB)</p>
           </div>
         }
       </div>
