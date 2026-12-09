@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import threading
 from typing import List, Optional
 from fastembed import TextEmbedding
 
@@ -16,20 +17,22 @@ class EmbeddingService:
     Zero API keys, zero internet calls, zero rate limits.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._model: Optional[TextEmbedding] = None
+        self._lock = threading.Lock()
 
     def _get_model(self) -> TextEmbedding:
-        """Lazy thread-safe initialization of the FastEmbed ONNX model."""
+        """Lazy thread-safe initialization of the FastEmbed ONNX model via double-checked locking."""
         if self._model is None:
-            logger.info("Initializing local FastEmbed model: %s", settings.EMBEDDING_MODEL)
-            self._model = TextEmbedding(model_name=settings.EMBEDDING_MODEL)
+            with self._lock:
+                if self._model is None:
+                    logger.info("Initializing local FastEmbed model: %s", settings.EMBEDDING_MODEL)
+                    self._model = TextEmbedding(model_name=settings.EMBEDDING_MODEL)
         return self._model
 
     def _embed_texts_sync(self, texts: List[str]) -> List[List[float]]:
         """Synchronous embedding generation worker executed in a background thread."""
         model = self._get_model()
-        # FastEmbed returns a generator of numpy arrays
         embeddings_generator = model.embed(texts)
         return [embedding.tolist() for embedding in embeddings_generator]
 

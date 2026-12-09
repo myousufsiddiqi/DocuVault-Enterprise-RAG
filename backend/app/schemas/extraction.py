@@ -3,58 +3,60 @@ from pydantic import BaseModel, Field, model_validator
 
 
 class LineItemSchema(BaseModel):
-    """Represents a single purchased item or billed service in a document."""
-
-    description: str = Field(default="Item", description="Description of the goods or services provided")
-    quantity: float = Field(default=1.0, description="Quantity or hours billed")
-    unit_price: float = Field(default=0.0, description="Unit price or rate per item")
-    total: float = Field(default=0.0, description="Total line item cost before tax")
+    description: str = Field(default="Item", description="Item or service")
+    quantity: float = Field(default=1.0, description="Qty")
+    unit_price: float = Field(default=0.0, description="Unit price")
+    total: float = Field(default=0.0, description="Line total")
 
 
 class StrictLineItemSchema(LineItemSchema):
-    """Enforces quantity * unit_price == total for standard invoices."""
-
     @model_validator(mode="after")
     def validate_line_total(self) -> "StrictLineItemSchema":
         if self.quantity > 0 and self.unit_price > 0:
             expected_total = round(self.quantity * self.unit_price, 2)
             actual_total = round(self.total, 2)
-            # 5 cent tolerance for rounding variances
             if abs(expected_total - actual_total) > 0.05:
                 raise ValueError(
                     f"Line item '{self.description}' arithmetic mismatch: "
-                    f"quantity ({self.quantity}) * unit_price ({self.unit_price:.2f}) = {expected_total:.2f}, "
-                    f"but extracted total is {actual_total:.2f}. Discrepancy: {abs(expected_total - actual_total):.2f}"
+                    f"{self.quantity} * {self.unit_price:.2f} = {expected_total:.2f}, "
+                    f"got {actual_total:.2f}"
                 )
         return self
 
 
 class InvoiceExtractionSchema(BaseModel):
-    """
-    Enterprise Structured Document Schema (Track A).
-    Represents typed relational extraction fields with non-throwing arithmetic audit support.
-    """
+    invoice_number: str = Field(default="N/A", description="Invoice/doc ID")
+    invoice_date: str = Field(default="", description="YYYY-MM-DD")
+    due_date: Optional[str] = Field(default=None, description="Due date")
+    vendor_name: str = Field(default="N/A", description="Vendor")
+    vendor_address: Optional[str] = Field(default=None, description="Vendor address")
+    customer_name: str = Field(default="N/A", description="Customer")
+    customer_address: Optional[str] = Field(default=None, description="Customer address")
+    line_items: List[LineItemSchema] = Field(default_factory=list, description="Line items")
+    subtotal: float = Field(default=0.0, description="Subtotal")
+    tax_amount: float = Field(default=0.0, description="Tax")
+    discount_amount: float = Field(default=0.0, description="Discount")
+    grand_total: float = Field(default=0.0, description="Grand total")
+    currency: str = Field(default="USD", description="ISO currency")
 
-    invoice_number: str = Field(default="N/A", description="Unique invoice, statement, or contract identifier")
-    invoice_date: str = Field(default="", description="Date of invoice issuance (YYYY-MM-DD or as stated)")
-    due_date: Optional[str] = Field(default=None, description="Due date for payment if stated")
-    vendor_name: str = Field(default="N/A", description="Name of the billing company, vendor, or supplier")
-    vendor_address: Optional[str] = Field(default=None, description="Vendor street or mailing address")
-    customer_name: str = Field(default="N/A", description="Name of the billed customer or receiving organization")
-    customer_address: Optional[str] = Field(default=None, description="Customer street or mailing address")
-
-    line_items: List[LineItemSchema] = Field(
-        default_factory=list, description="List of individual line items extracted from the document"
-    )
-
-    subtotal: float = Field(default=0.0, description="Subtotal amount before taxes, fees, and discounts")
-    tax_amount: float = Field(default=0.0, description="Total sales tax, VAT, or duties applied")
-    discount_amount: float = Field(default=0.0, description="Total discount subtracted, if applicable")
-    grand_total: float = Field(default=0.0, description="Final payable invoice balance or grand total")
-    currency: str = Field(default="USD", description="Currency ISO code or symbol (e.g. USD, EUR, $)")
+    def has_financial_data(self) -> bool:
+        """Returns True if any line items or non-zero monetary figures were extracted."""
+        return bool(self.line_items) or any(
+            abs(val) > 0.0 for val in (self.subtotal, self.tax_amount, self.discount_amount, self.grand_total)
+        )
 
     def check_arithmetic_consistency(self) -> Tuple[bool, Optional[str]]:
-        """Audits mathematical consistency without throwing exceptions."""
+        """Audits line-item and ledger math in Python without raising exceptions."""
+        for item in self.line_items:
+            if item.quantity > 0 and item.unit_price > 0:
+                expected_line = round(item.quantity * item.unit_price, 2)
+                actual_line = round(item.total, 2)
+                if abs(expected_line - actual_line) > 0.05:
+                    return False, (
+                        f"Line Item Arithmetic Mismatch ('{item.description}'): "
+                        f"{item.quantity} * ${item.unit_price:.2f} = ${expected_line:.2f} != ${actual_line:.2f}"
+                    )
+
         if self.line_items:
             calculated_subtotal = round(sum(item.total for item in self.line_items), 2)
             actual_subtotal = round(self.subtotal, 2)
@@ -77,8 +79,6 @@ class InvoiceExtractionSchema(BaseModel):
 
 
 class StrictInvoiceExtractionSchema(InvoiceExtractionSchema):
-    """Strict schema that enforces mathematical self-healing reflection loops."""
-
     line_items: List[StrictLineItemSchema] = Field(default_factory=list)
 
     @model_validator(mode="after")

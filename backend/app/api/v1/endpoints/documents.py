@@ -1,15 +1,16 @@
+import asyncio
 import logging
 import uuid
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from uuid import UUID
 from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile, status
-import redis
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.celery_app import celery_app
 from app.core.config import settings
+from app.core.redis_client import get_redis_client
 from app.database import get_db, set_session_tenant
 from app.models.document import Document, DocumentChunk
 from app.schemas.search import SearchRequest, SearchResponse
@@ -22,6 +23,40 @@ router = APIRouter(prefix="/documents", tags=["Documents & RAG"])
 
 MAX_FILE_SIZE_BYTES = 30 * 1024 * 1024  # 30 MB RAM ceiling
 CHUNK_STREAM_SIZE = 1024 * 1024  # 1 MB streaming window
+
+
+def _buffer_upload_in_redis_sync(redis_key: str, file_bytes: bytes, ttl_seconds: int = 3600) -> None:
+    """Writes raw PDF bytes to the shared pooled Redis client (executed off the event loop)."""
+    client = get_redis_client(decode_responses=False)
+    client.setex(redis_key, ttl_seconds, file_bytes)
+
+
+def _read_celery_task_status_sync(
+    task_id: str,
+) -> Tuple[str, Optional[str], Optional[int], Optional[Dict[str, Any]], Optional[str]]:
+    """Inspects Celery AsyncResult from Redis off the FastAPI event loop."""
+    async_result = celery_app.AsyncResult(task_id)
+    state = async_result.state
+    step = None
+    progress_percent = None
+    result_data = None
+    error_msg = None
+
+    if state == "SUCCESS":
+        result_data = async_result.result
+        progress_percent = 100
+        step = "completed"
+    elif state == "FAILURE":
+        error_msg = str(async_result.result)
+    elif state == "PROCESSING":
+        info = async_result.info or {}
+        step = info.get("step")
+        progress_percent = info.get("progress")
+    elif state == "PENDING":
+        progress_percent = 0
+        step = "queued"
+
+    return state, step, progress_percent, result_data, error_msg
 
 
 @router.post(
@@ -73,11 +108,10 @@ async def ingest_document(
 
     file_bytes = b"".join(byte_chunks)
     task_id = str(uuid.uuid4())
+    redis_key = f"upload:{task_id}"
 
     try:
-        r = redis.from_url(settings.REDIS_URL)
-        redis_key = f"upload:{task_id}"
-        r.setex(redis_key, 3600, file_bytes)
+        await asyncio.to_thread(_buffer_upload_in_redis_sync, redis_key, file_bytes, 3600)
     except Exception as exc:
         logger.error("Failed to buffer upload in Redis: %s", exc)
         raise HTTPException(
@@ -85,7 +119,8 @@ async def ingest_document(
             detail="Failed to buffer document for background processing.",
         )
 
-    ingest_document_task.apply_async(
+    await asyncio.to_thread(
+        ingest_document_task.apply_async,
         args=[task_id, str(tenant_id), filename],
         task_id=task_id,
     )
@@ -112,26 +147,9 @@ async def get_task_status(task_id: str) -> TaskStatusResponse:
     Polling endpoint for Celery background tasks.
     Returns task state (PENDING, PROCESSING, SUCCESS, FAILURE), progress percentage, and final extraction.
     """
-    async_result = celery_app.AsyncResult(task_id)
-    state = async_result.state
-    step = None
-    progress_percent = None
-    result_data = None
-    error_msg = None
-
-    if state == "SUCCESS":
-        result_data = async_result.result
-        progress_percent = 100
-        step = "completed"
-    elif state == "FAILURE":
-        error_msg = str(async_result.result)
-    elif state == "PROCESSING":
-        info = async_result.info or {}
-        step = info.get("step")
-        progress_percent = info.get("progress")
-    elif state == "PENDING":
-        progress_percent = 0
-        step = "queued"
+    state, step, progress_percent, result_data, error_msg = await asyncio.to_thread(
+        _read_celery_task_status_sync, task_id
+    )
 
     return TaskStatusResponse(
         task_id=task_id,

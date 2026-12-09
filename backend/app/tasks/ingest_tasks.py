@@ -1,19 +1,44 @@
 import asyncio
 import logging
 import time
+from typing import Optional, Tuple
 from uuid import UUID
-import redis
+from sqlalchemy import select
 
 from app.core.celery_app import celery_app
-from app.core.config import settings
+from app.core.redis_client import get_redis_client
 from app.database import AsyncSessionLocal, set_session_tenant
 from app.models.document import Document, DocumentChunk, DocumentExtraction
+from app.schemas.extraction import InvoiceExtractionSchema
 from app.services.chunking_service import chunking_service
 from app.services.embedding_service import embedding_service
 from app.services.extractor_service import extractor_service
 from app.services.pdf_service import pdf_service
 
 logger = logging.getLogger("docuvault.tasks.ingest")
+
+
+async def _find_cached_extraction(
+    tenant_uuid: UUID, content_hash: str
+) -> Optional[Tuple[InvoiceExtractionSchema, bool]]:
+    """
+    Checks PostgreSQL for an already-extracted record with the exact same
+    (tenant_id, SHA-256 content_hash) so re-uploading identical PDFs consumes 0 LLM tokens.
+    """
+    async with AsyncSessionLocal() as session:
+        await set_session_tenant(session, tenant_uuid)
+        stmt = (
+            select(DocumentExtraction)
+            .join(Document, DocumentExtraction.document_id == Document.id)
+            .where(Document.tenant_id == tenant_uuid, Document.content_hash == content_hash)
+            .order_by(DocumentExtraction.created_at.desc())
+            .limit(1)
+        )
+        result = await session.execute(stmt)
+        existing = result.scalar_one_or_none()
+        if existing and existing.extracted_data:
+            return InvoiceExtractionSchema(**existing.extracted_data), bool(existing.validation_passed)
+    return None
 
 
 async def _async_ingest_pipeline(
@@ -39,14 +64,28 @@ async def _async_ingest_pipeline(
     if not full_text.strip():
         full_text = f"Scanned or empty document: {filename}"
 
-    # 2. Track A: Structured Extraction (Instructor + Groq with Reflection Loop)
+    # 2. Track A: Structured Extraction (SHA-256 zero-token reuse OR single-pass Groq extraction)
     task_instance.update_state(
         state="PROCESSING",
         meta={"step": "extracting", "progress": 40, "filename": filename},
     )
-    extraction, retries_used, extract_ms, validation_passed = await extractor_service.extract_structured_data(
-        full_text
-    )
+    cached_hit = await _find_cached_extraction(tenant_uuid, content_hash)
+    if cached_hit is not None:
+        extraction, validation_passed = cached_hit
+        retries_used = 0
+        extract_ms = 0.0
+        prompt_tokens = 0
+        completion_tokens = 0
+        logger.info("Reused existing SHA-256 extraction for '%s' (0 Groq tokens spent).", filename)
+    else:
+        (
+            extraction,
+            retries_used,
+            extract_ms,
+            validation_passed,
+            prompt_tokens,
+            completion_tokens,
+        ) = await extractor_service.extract_with_telemetry(full_text)
     extraction_time_ms = round(extract_ms, 2)
 
     # 3. Track B: Chunking & Local FastEmbed Embeddings (384d)
@@ -117,8 +156,6 @@ async def _async_ingest_pipeline(
         document_id_str = str(db_document.id)
 
     total_time_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
-    estimated_prompt_tokens = len(full_text.split())
-    estimated_completion_tokens = len(str(extraction_dict).split())
 
     return {
         "status": "COMPLETED",
@@ -139,8 +176,8 @@ async def _async_ingest_pipeline(
             "extraction_time_ms": extraction_time_ms,
             "extraction_retries": retries_used,
             "total_time_ms": total_time_ms,
-            "estimated_prompt_tokens": estimated_prompt_tokens,
-            "estimated_completion_tokens": estimated_completion_tokens,
+            "estimated_prompt_tokens": prompt_tokens,
+            "estimated_completion_tokens": completion_tokens,
             "cost_usd": 0.0,
         },
     }
@@ -154,7 +191,7 @@ def ingest_document_task(self, task_id: str, tenant_id: str, filename: str) -> d
     """
     logger.info("Executing Celery ingestion task %s for tenant %s (file: %s)", task_id, tenant_id, filename)
 
-    r = redis.from_url(settings.REDIS_URL)
+    r = get_redis_client(decode_responses=False)
     redis_key = f"upload:{task_id}"
     file_bytes = r.get(redis_key)
 

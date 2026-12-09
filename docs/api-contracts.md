@@ -185,45 +185,66 @@ curl -X POST "http://localhost:8000/api/v1/documents/search" \
 {
   "query": "What are the service credit terms for downtime exceeding 30 minutes?",
   "mode": "hybrid",
-  "total_results": 3,
+  "rerank_applied": true,
   "cache_hit": false,
-  "execution_time_ms": 42.6,
+  "total_candidates_retrieved": 8,
   "results": [
     {
       "chunk_id": "f1a2b3c4-d5e6-7a8b-9c0d-1e2f3a4b5c6d",
       "document_id": "e4f5a6b7-c8d9-0e1f-2a3b-4c5d6e7f8a9b",
-      "document_filename": "enterprise_invoice.pdf",
+      "filename": "enterprise_invoice.pdf",
       "page_number": 2,
       "chunk_index": 5,
       "content": "Clause 1: Service Level Agreement (SLA) & Uptime Guarantee. Apex Cloud Infrastructure guarantees 99.95% monthly uptime across all provisioned clusters. In the event of unscheduled service interruptions exceeding thirty (30) consecutive minutes, the Customer is entitled to a service credit equal to 10% of monthly recurring fees.",
-      "score": 0.9412,
-      "dense_score": 0.8654,
-      "sparse_score": 0.7820,
+      "vector_score": 0.8654,
+      "keyword_score": 0.782,
       "rrf_score": 0.0328,
-      "rerank_score": 0.9841
+      "rerank_score": 0.9841,
+      "final_rank": 1
     },
     {
       "chunk_id": "a2b3c4d5-e6f7-8a9b-0c1d-2e3f4a5b6c7d",
       "document_id": "e4f5a6b7-c8d9-0e1f-2a3b-4c5d6e7f8a9b",
+      "filename": "enterprise_invoice.pdf",
       "page_number": 3,
       "chunk_index": 9,
       "content": "Clause 3: Remedies and Credit Claims. All service credit claims must be submitted in writing within fourteen (14) calendar days of the validated incident report. Credits are applied exclusively to subsequent billing cycles and are non-refundable in cash.",
-      "score": 0.8124,
-      "dense_score": 0.7910,
-      "sparse_score": 0.6540,
+      "vector_score": 0.791,
+      "keyword_score": 0.654,
       "rrf_score": 0.0284,
-      "rerank_score": 0.8420
+      "rerank_score": 0.842,
+      "final_rank": 2
     }
   ],
   "telemetry": {
-    "dense_search_time_ms": 14.2,
-    "sparse_search_time_ms": 8.1,
-    "rrf_fusion_time_ms": 1.2,
+    "dense_time_ms": 14.2,
+    "sparse_time_ms": 8.1,
+    "rrf_time_ms": 1.2,
     "rerank_time_ms": 19.1,
     "total_time_ms": 42.6
   }
 }
 ```
+
+#### Response Field Reference (`SearchResponse`)
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `query` | `string` | Original search query string |
+| `mode` | `string` | Retrieval mode executed (`hybrid`, `vector`, or `keyword`) |
+| `rerank_applied` | `boolean` | `true` if FlashRank Cross-Encoder succeeded; `false` if disabled or fell back gracefully |
+| `cache_hit` | `boolean` | `true` when served from Redis semantic cache (`>= 0.95` cosine similarity) |
+| `total_candidates_retrieved` | `integer` | Number of candidate chunks evaluated before final `top_k` slicing |
+| `results[].filename` | `string` | Source PDF filename |
+| `results[].vector_score` | `number \| null` | Dense pgvector cosine similarity score `[0..1]` |
+| `results[].keyword_score` | `number \| null` | PostgreSQL FTS `ts_rank_cd` score |
+| `results[].rrf_score` | `number \| null` | Reciprocal Rank Fusion composite score (`k=60`) |
+| `results[].rerank_score` | `number \| null` | Local FlashRank Cross-Encoder relevance score |
+| `results[].final_rank` | `integer` | 1-indexed final ordinal rank |
+| `telemetry.dense_time_ms` | `number` | Stage 1 pgvector HNSW query latency (ms) |
+| `telemetry.sparse_time_ms` | `number` | Stage 2 PostgreSQL GIN FTS query latency (ms) |
+| `telemetry.rrf_time_ms` | `number` | Stage 3 Reciprocal Rank Fusion latency (ms) |
+| `telemetry.rerank_time_ms` | `number` | Stage 4 FlashRank Cross-Encoder latency (ms) |
+| `telemetry.total_time_ms` | `number` | End-to-end search execution latency (ms) |
 
 ---
 

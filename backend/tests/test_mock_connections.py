@@ -6,6 +6,8 @@ from fastapi.testclient import TestClient
 
 from app.database import get_db, set_session_tenant
 from app.main import app
+from app.schemas.search import SearchMode
+from app.services.rag_service import is_lexically_meaningful, rag_service
 
 
 def test_mock_redis_buffering():
@@ -69,13 +71,13 @@ def test_health_check_endpoint_with_mocked_db():
 
 
 def test_async_ingest_dispatches_to_redis_and_celery():
-    """Tests POST /api/v1/documents/ingest returns 202 Accepted using mocked Redis and Celery."""
+    """Tests POST /api/v1/documents/ingest returns 202 Accepted using mocked pooled Redis and Celery."""
     mock_redis = MagicMock()
     mock_apply = MagicMock()
     tenant_uuid = str(uuid.uuid4())
 
     with (
-        patch("app.api.v1.endpoints.documents.redis.from_url", return_value=mock_redis),
+        patch("app.api.v1.endpoints.documents.get_redis_client", return_value=mock_redis),
         patch("app.api.v1.endpoints.documents.ingest_document_task.apply_async", mock_apply),
     ):
         client = TestClient(app)
@@ -95,9 +97,147 @@ def test_async_ingest_dispatches_to_redis_and_celery():
     mock_apply.assert_called_once()
 
 
+def test_task_status_endpoint_offloads_celery_lookup():
+    """Tests GET /api/v1/documents/status/{task_id} using mocked Celery AsyncResult."""
+    mock_async_result = MagicMock()
+    mock_async_result.state = "PROCESSING"
+    mock_async_result.info = {"step": "embedding", "progress": 70}
+
+    with patch("app.api.v1.endpoints.documents.celery_app.AsyncResult", return_value=mock_async_result):
+        client = TestClient(app)
+        response = client.get("/api/v1/documents/status/test-task-123")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["task_id"] == "test-task-123"
+    assert body["status"] == "PROCESSING"
+    assert body["step"] == "embedding"
+    assert body["progress_percent"] == 70
+
+
+def test_stopword_only_query_skips_fts_and_rrf():
+    """Verifies stopword-only queries bypass Stage 2 (FTS) and Stage 3 (RRF) and pass dense results cleanly."""
+    assert is_lexically_meaningful("the and of to ???") is False
+    assert is_lexically_meaningful("invoice total") is True
+
+    doc_id = uuid.uuid4()
+    chunk_1 = uuid.uuid4()
+    chunk_2 = uuid.uuid4()
+
+    row_1 = MagicMock()
+    row_1._mapping = {
+        "id": chunk_1,
+        "document_id": doc_id,
+        "filename": "invoice.pdf",
+        "page_number": 1,
+        "chunk_index": 0,
+        "content": "Subtotal $8000.00",
+        "vector_score": 0.91,
+    }
+    row_2 = MagicMock()
+    row_2._mapping = {
+        "id": chunk_2,
+        "document_id": doc_id,
+        "filename": "invoice.pdf",
+        "page_number": 2,
+        "chunk_index": 1,
+        "content": "Grand Total $8227.00",
+        "vector_score": 0.84,
+    }
+
+    dense_result = MagicMock()
+    dense_result.fetchall.return_value = [row_1, row_2]
+
+    mock_session = AsyncMock()
+    # Call 1: set_config tenant context; Call 2: Stage 1 dense vector query (Stage 2 must NOT run)
+    mock_session.execute = AsyncMock(side_effect=[MagicMock(), dense_result])
+
+    with patch(
+        "app.services.rag_service.embedding_service.generate_query_embedding",
+        new=AsyncMock(return_value=[0.1] * 384),
+    ):
+        response = asyncio.run(
+            rag_service.execute_search(
+                db=mock_session,
+                query="the and of to",
+                mode=SearchMode.HYBRID,
+                top_k=5,
+                rerank=False,
+                use_semantic_cache=False,
+            )
+        )
+
+    assert mock_session.execute.await_count == 2
+    assert response.telemetry.sparse_time_ms == 0.0
+    assert response.telemetry.rrf_time_ms == 0.0
+    assert len(response.results) == 2
+    assert response.results[0].chunk_id == chunk_1
+    assert response.results[0].vector_score == 0.91
+    assert response.results[0].rrf_score is None
+    assert response.results[0].keyword_score is None
+
+
+def test_flashrank_exception_falls_back_gracefully():
+    """Verifies FlashRank errors log a warning, set rerank_applied=False, and return pre-rerank order."""
+    doc_id = uuid.uuid4()
+    chunk_1 = uuid.uuid4()
+    chunk_2 = uuid.uuid4()
+    chunk_3 = uuid.uuid4()
+
+    rows = []
+    for idx, (cid, score) in enumerate([(chunk_1, 0.95), (chunk_2, 0.88), (chunk_3, 0.72)]):
+        row = MagicMock()
+        row._mapping = {
+            "id": cid,
+            "document_id": doc_id,
+            "filename": "contract.pdf",
+            "page_number": idx + 1,
+            "chunk_index": idx,
+            "content": f"Clause {idx + 1} content",
+            "vector_score": score,
+        }
+        rows.append(row)
+
+    dense_result = MagicMock()
+    dense_result.fetchall.return_value = rows
+
+    mock_session = AsyncMock()
+    mock_session.execute = AsyncMock(side_effect=[MagicMock(), dense_result])
+
+    with (
+        patch(
+            "app.services.rag_service.embedding_service.generate_query_embedding",
+            new=AsyncMock(return_value=[0.2] * 384),
+        ),
+        patch(
+            "app.services.rag_service.reranker_service.rerank",
+            new=AsyncMock(side_effect=RuntimeError("Simulated ONNX failure")),
+        ),
+    ):
+        response = asyncio.run(
+            rag_service.execute_search(
+                db=mock_session,
+                query="service credit terms",
+                mode=SearchMode.VECTOR,
+                top_k=2,
+                rerank=True,
+                use_semantic_cache=False,
+            )
+        )
+
+    assert response.rerank_applied is False
+    assert len(response.results) == 2
+    assert [r.chunk_id for r in response.results] == [chunk_1, chunk_2]
+    assert all(r.rerank_score is None for r in response.results)
+    assert [r.final_rank for r in response.results] == [1, 2]
+
+
 if __name__ == "__main__":
     test_mock_redis_buffering()
     test_mock_postgres_session_and_tenant_isolation()
     test_health_check_endpoint_with_mocked_db()
     test_async_ingest_dispatches_to_redis_and_celery()
-    print("--- All Mock Connection Tests Passed ---")
+    test_task_status_endpoint_offloads_celery_lookup()
+    test_stopword_only_query_skips_fts_and_rrf()
+    test_flashrank_exception_falls_back_gracefully()
+    print("--- All Mock Connection & RAG Guard Tests Passed ---")

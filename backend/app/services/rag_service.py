@@ -2,20 +2,47 @@ import asyncio
 import json
 import logging
 import math
+import re
 import time
 from typing import Any, Dict, List, Optional
 from uuid import UUID
-import redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.redis_client import get_redis_client
 from app.database import set_session_tenant
 from app.schemas.search import ChunkSearchResult, SearchMode, SearchResponse, SearchTelemetry
 from app.services.embedding_service import embedding_service
 from app.services.reranker_service import reranker_service
 
 logger = logging.getLogger("docuvault.rag")
+
+# Standard English stopword set aligned with PostgreSQL's 'english' FTS dictionary
+_ENGLISH_STOPWORDS = frozenset({
+    "a", "about", "above", "after", "again", "against", "all", "am", "an", "and",
+    "any", "are", "as", "at", "be", "because", "been", "before", "being", "below",
+    "between", "both", "but", "by", "can", "did", "do", "does", "doing", "don",
+    "down", "during", "each", "few", "for", "from", "further", "had", "has", "have",
+    "having", "he", "her", "here", "hers", "herself", "him", "himself", "his", "how",
+    "i", "if", "in", "into", "is", "it", "its", "itself", "just", "me", "more",
+    "most", "my", "myself", "no", "nor", "not", "now", "of", "off", "on", "once",
+    "only", "or", "other", "our", "ours", "ourselves", "out", "over", "own", "s",
+    "same", "she", "should", "so", "some", "such", "t", "than", "that", "the",
+    "their", "theirs", "them", "themselves", "then", "there", "these", "they",
+    "this", "those", "through", "to", "too", "under", "until", "up", "very", "was",
+    "we", "were", "what", "when", "where", "which", "while", "who", "whom", "why",
+    "will", "with", "you", "your", "yours", "yourself", "yourselves",
+})
+
+
+def is_lexically_meaningful(query: str) -> bool:
+    """
+    Returns True if the query contains at least one alphanumeric token that is
+    not an English stopword (prevents empty PostgreSQL websearch_to_tsquery queries).
+    """
+    tokens = re.findall(r"[a-zA-Z0-9]+", query.lower())
+    return any(tok not in _ENGLISH_STOPWORDS for tok in tokens)
 
 
 def _cosine_similarity(vec_a: List[float], vec_b: List[float]) -> float:
@@ -38,21 +65,13 @@ class RAGService:
     and local FlashRank Cross-Encoder reranking with strict tenant isolation.
     """
 
-    def _get_redis(self) -> Optional[redis.Redis]:
-        try:
-            return redis.from_url(settings.REDIS_URL, decode_responses=True, socket_connect_timeout=1)
-        except Exception:
-            return None
-
     def _check_semantic_cache_sync(
         self,
         cache_scope: str,
         query_embedding: List[float],
     ) -> Optional[Dict[str, Any]]:
-        client = self._get_redis()
-        if client is None:
-            return None
         try:
+            client = get_redis_client(decode_responses=True)
             entries = client.lrange(cache_scope, 0, 24)
             for raw_entry in entries:
                 entry = json.loads(raw_entry)
@@ -69,10 +88,8 @@ class RAGService:
         query_embedding: List[float],
         response_dict: Dict[str, Any],
     ) -> None:
-        client = self._get_redis()
-        if client is None:
-            return
         try:
+            client = get_redis_client(decode_responses=True)
             payload = json.dumps({"embedding": query_embedding, "response": response_dict})
             client.lpush(cache_scope, payload)
             client.ltrim(cache_scope, 0, 24)
@@ -169,7 +186,8 @@ class RAGService:
         # ---------------------------------------------------------
         # STAGE 2: Sparse Keyword Search (PostgreSQL TSVECTOR + GIN)
         # ---------------------------------------------------------
-        if mode in (SearchMode.HYBRID, SearchMode.KEYWORD):
+        lexically_meaningful = is_lexically_meaningful(query)
+        if mode in (SearchMode.HYBRID, SearchMode.KEYWORD) and lexically_meaningful:
             start_sparse = time.perf_counter()
             keyword_sql = f"""
                 SELECT
@@ -190,15 +208,20 @@ class RAGService:
             result = await db.execute(text(keyword_sql), sparse_params)
             keyword_results = [dict(row._mapping) for row in result.fetchall()]
             telemetry.sparse_time_ms = (time.perf_counter() - start_sparse) * 1000.0
+        elif mode in (SearchMode.HYBRID, SearchMode.KEYWORD) and not lexically_meaningful:
+            logger.debug(
+                "Query '%s' has no lexically meaningful non-stopword tokens; skipping Stage 2 (FTS) and Stage 3 (RRF).",
+                query,
+            )
 
         # ---------------------------------------------------------
         # STAGE 3: Reciprocal Rank Fusion (RRF k=60)
         # ---------------------------------------------------------
-        start_rrf = time.perf_counter()
-        k_constant = 60.0
-        fused_candidates: Dict[UUID, Dict[str, Any]] = {}
+        if mode == SearchMode.HYBRID and lexically_meaningful:
+            start_rrf = time.perf_counter()
+            k_constant = 60.0
+            fused_candidates: Dict[UUID, Dict[str, Any]] = {}
 
-        if mode == SearchMode.HYBRID:
             for rank_idx, item in enumerate(vector_results):
                 cid = item["id"]
                 item["vector_rank"] = rank_idx + 1
@@ -219,12 +242,11 @@ class RAGService:
             candidate_list = sorted(
                 fused_candidates.values(), key=lambda x: x.get("rrf_score", 0.0), reverse=True
             )
-        elif mode == SearchMode.VECTOR:
+            telemetry.rrf_time_ms = (time.perf_counter() - start_rrf) * 1000.0
+        elif mode in (SearchMode.HYBRID, SearchMode.VECTOR):
             candidate_list = vector_results
         else:
             candidate_list = keyword_results
-
-        telemetry.rrf_time_ms = (time.perf_counter() - start_rrf) * 1000.0
 
         # ---------------------------------------------------------
         # STAGE 4: Local FlashRank Cross-Encoder Reranking
@@ -235,15 +257,23 @@ class RAGService:
         if rerank and candidate_list:
             start_rerank = time.perf_counter()
             rerank_candidates = candidate_list[: top_k * 3]
-            reranked_output = await reranker_service.rerank(query, rerank_candidates, top_k=top_k)
+            try:
+                reranked_output = await reranker_service.rerank(query, rerank_candidates, top_k=top_k)
 
-            final_list = []
-            for item in reranked_output:
-                meta = item["meta"]
-                meta["rerank_score"] = round(float(item["score"]), 4)
-                final_list.append(meta)
+                final_list = []
+                for item in reranked_output:
+                    meta = item["meta"]
+                    meta["rerank_score"] = round(float(item["score"]), 4)
+                    final_list.append(meta)
 
-            rerank_applied = True
+                rerank_applied = True
+            except Exception:
+                logger.warning(
+                    "FlashRank cross-encoder reranking failed; falling back to pre-rerank candidate order.",
+                    exc_info=True,
+                )
+                rerank_applied = False
+                final_list = rerank_candidates[:top_k]
             telemetry.rerank_time_ms = (time.perf_counter() - start_rerank) * 1000.0
         else:
             final_list = candidate_list[:top_k]

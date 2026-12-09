@@ -1,6 +1,9 @@
 import asyncio
 import logging
-from typing import Dict, List, Optional
+import os
+import tempfile
+import threading
+from typing import Any, Dict, List, Optional
 from flashrank import Ranker, RerankRequest
 
 from app.core.config import settings
@@ -16,17 +19,25 @@ class RerankerService:
     Zero API keys, zero internet calls, zero rate limits.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._ranker: Optional[Ranker] = None
+        self._lock = threading.Lock()
 
     def _get_ranker(self) -> Ranker:
-        """Lazy thread-safe initialization of the FlashRank Cross-Encoder model."""
+        """Lazy thread-safe initialization of the FlashRank Cross-Encoder model via double-checked locking."""
         if self._ranker is None:
-            logger.info("Initializing local FlashRank model: %s", settings.RERANK_MODEL)
-            self._ranker = Ranker(model_name=settings.RERANK_MODEL, cache_dir="/tmp/flashrank_cache")
+            with self._lock:
+                if self._ranker is None:
+                    cache_dir = os.path.join(tempfile.gettempdir(), "flashrank_cache")
+                    logger.info(
+                        "Initializing local FlashRank model: %s (cache_dir=%s)",
+                        settings.RERANK_MODEL,
+                        cache_dir,
+                    )
+                    self._ranker = Ranker(model_name=settings.RERANK_MODEL, cache_dir=cache_dir)
         return self._ranker
 
-    def _rerank_sync(self, query: str, passages: List[Dict[str, any]]) -> List[Dict[str, any]]:
+    def _rerank_sync(self, query: str, passages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """
         Synchronous reranking worker executed in a background thread.
         Each passage dict contains: {"id": str, "text": str, "meta": dict}.
@@ -37,14 +48,14 @@ class RerankerService:
         return results
 
     async def rerank(
-        self, query: str, candidates: List[Dict[str, any]], top_k: int = 5
-    ) -> List[Dict[str, any]]:
+        self, query: str, candidates: List[Dict[str, Any]], top_k: int = 5
+    ) -> List[Dict[str, Any]]:
         """
         Asynchronously reranks a list of candidate chunks.
 
         Args:
             query: The search query string.
-            candidates: List of candidate chunk dicts (must contain 'id' and 'text').
+            candidates: List of candidate chunk dicts (must contain 'id' and 'content').
             top_k: Number of top-ranked items to return.
 
         Returns:
@@ -53,7 +64,6 @@ class RerankerService:
         if not candidates:
             return []
 
-        # Format candidates for FlashRank
         passages = [
             {
                 "id": str(c["id"]),

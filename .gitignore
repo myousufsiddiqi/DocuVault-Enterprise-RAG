@@ -43,3 +43,7 @@ pgdata/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local Windows launcher scripts
+start.bat
+stop.bat

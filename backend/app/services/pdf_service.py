@@ -1,7 +1,7 @@
 import asyncio
 import hashlib
-from typing import Dict, List, Tuple
-import fitz  # PyMuPDF
+from typing import Any, Dict, List, Tuple
+import pymupdf
 
 
 class PDFService:
@@ -12,15 +12,14 @@ class PDFService:
     """
 
     @staticmethod
-    def _parse_bytes_sync(file_bytes: bytes) -> Tuple[str, List[Dict[str, any]], int, str]:
+    def _parse_bytes_sync(file_bytes: bytes) -> Tuple[str, List[Dict[str, Any]], int, str]:
         """
         Synchronous worker method executed inside asyncio.to_thread.
         Extracts raw text, per-page content, and computes SHA-256 content hash.
         """
-        # Read directly from in-memory byte buffer
-        doc = fitz.open(stream=file_bytes, filetype="pdf")
+        doc = pymupdf.open(stream=file_bytes, filetype="pdf")
         total_pages = doc.page_count
-        pages_data: List[Dict[str, any]] = []
+        pages_data: List[Dict[str, Any]] = []
         full_text_parts: List[str] = []
 
         for page_idx in range(total_pages):
@@ -43,7 +42,7 @@ class PDFService:
 
     async def extract_pdf_in_memory(
         self, file_bytes: bytes
-    ) -> Tuple[str, List[Dict[str, any]], int, str]:
+    ) -> Tuple[str, List[Dict[str, Any]], int, str]:
         """
         Asynchronously parses an in-memory PDF without blocking the event loop.
 

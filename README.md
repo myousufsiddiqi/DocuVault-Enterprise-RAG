@@ -9,6 +9,8 @@
 ![Angular 19 Zoneless](https://img.shields.io/badge/Angular_19-Zoneless_Signals-DD0031?logo=angular&logoColor=white)
 ![Zero Cost Stack](https://img.shields.io/badge/AI_Cost-$0.00_Free_Tier-10B981)
 
+<!-- Add 45-60s workbench demo GIF here -->
+
 A production-grade, **zero-disk I/O** Document Intelligence & Hybrid Retrieval-Augmented Generation (RAG) platform engineered for financial, legal, and compliance workflows. Instead of maintaining fragmented vector stores and search clusters, DocuVault AI unifies **deterministic LLM extraction**, **dense vector similarity (`pgvector` HNSW)**, **sparse lexical search (`TSVECTOR` + GIN)**, **Redis semantic caching**, and **local neural reranking** inside a single ACID-compliant PostgreSQL 16 architecture—paired with an **Angular 19 Zoneless** interactive workbench.
 
 An enterprise-grade Document Intelligence platform designed to solve the two fundamental document processing bottlenecks in fintech, legal, and procurement back-offices: **Hallucination in ledger arithmetic** and **recall failure in dense vector search**. 
@@ -113,6 +115,14 @@ DocuVault AI is architected for **SOC 2 Type II** and **GDPR** compliance:
 | **Neural Cross-Encoder Rerank** | FlashRank (`ms-marco-MiniLM-L-12-v2`) | `~15 ms` | `$0.00` |
 | **Redis Semantic Cache Hit** | Redis 7 (`>= 0.95` cosine similarity) | `< 10 ms` | `$0.00` |
 | **Structured Ledger Extraction** | Groq LPU + Instructor + Pydantic v2 | `1.3 – 3.5 s` | `$0.00` |
+
+### Verified Live Benchmarks (Groq `openai/gpt-oss-120b`)
+
+| Test Scenario | Latency | Exact Token Usage | API Calls / Retries | Validation Status |
+| :--- | :---: | :---: | :---: | :---: |
+| **Invoice PDF (`INV-2026-9901`)** | `2415.7 ms` | `519 prompt / 360 completion` | `1 call / 0 retries` | `validation_passed=True` |
+| **Non-Invoice PDF** | `1218.1 ms` | `428 prompt / 241 completion` | `1 call / 0 retries` | `validation_passed=False` (zero wasted retries) |
+| **Duplicate Tenant Upload (SHA-256 hit)** | `0.0 ms` (LLM) | `0 Groq tokens` | `0 calls / 0 retries` | Reused stored extraction |
 
 ---
 

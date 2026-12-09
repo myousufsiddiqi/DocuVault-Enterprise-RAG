@@ -1,5 +1,5 @@
 import asyncio
-import fitz  # PyMuPDF
+import pymupdf
 from app.schemas.extraction import (
     InvoiceExtractionSchema,
     LineItemSchema,
@@ -72,7 +72,7 @@ def test_resilient_schema_flags_without_crashing():
 def test_in_memory_pdf_and_chunking():
     """Verifies end-to-end in-memory PDF creation and chunking without disk I/O."""
     async def _run_async_test():
-        doc = fitz.open()
+        doc = pymupdf.open()
         page1 = doc.new_page()
         page1.insert_text((50, 72), "DocuVault AI Invoice Test Document. Page 1 content with enterprise terms.")
         page2 = doc.new_page()
