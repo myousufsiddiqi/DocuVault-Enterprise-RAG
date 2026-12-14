@@ -17,18 +17,18 @@ import { WorkbenchStateService } from './services/workbench-state.service';
     ExtractionInspectorComponent,
   ],
   template: `
-    <div class="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans">
+    <div class="min-h-screen bg-gradient-to-br from-[#313e3d] via-[#3e4d4b] to-[#34403f] text-mist-100 flex flex-col font-sans">
       <!-- Top Fixed Telemetry Bar -->
       <app-telemetry-bar></app-telemetry-bar>
 
       <!-- Global Error Toast / Banner -->
       @if (state.errorMessage(); as error) {
-        <div class="bg-rose-950/80 border-b border-rose-800 text-rose-300 text-xs px-6 py-2.5 flex items-center justify-between">
+        <div class="bg-clay-900/95 border-b border-clay-600 text-clay-300 text-xs px-6 py-2.5 flex items-center justify-between">
           <div class="flex items-center gap-2">
-            <span class="font-bold">Error:</span>
+            <span class="font-semibold">Error:</span>
             <span>{{ error }}</span>
           </div>
-          <button (click)="state.errorMessage.set(null)" class="text-rose-400 hover:text-white font-bold ml-4">
+          <button (click)="state.errorMessage.set(null)" class="text-clay-300 hover:text-mist-100 font-bold ml-4">
             ✕
           </button>
         </div>

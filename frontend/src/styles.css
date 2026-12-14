@@ -4,22 +4,22 @@
 
 @layer base {
   body {
-    @apply bg-slate-950 text-slate-100 antialiased font-sans selection:bg-brand-500 selection:text-white;
+    @apply bg-pine-950 text-mist-100 antialiased font-sans selection:bg-sand-600/40 selection:text-mist-100;
   }
 }
 
-/* Custom scrollbar for dense data panels */
+/* Custom pine-slate scrollbar for dense data panels */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #0f172a;
+  background: #2f3b3a;
 }
 ::-webkit-scrollbar-thumb {
-  background: #334155;
+  background: #627573;
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #475569;
+  background: #768a87;
 }
