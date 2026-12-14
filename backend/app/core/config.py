@@ -63,6 +63,10 @@ class Settings(BaseSettings):
     GROQ_API_KEY: str = ""
     GROQ_EXTRACTION_MODEL: str = "openai/gpt-oss-120b"
 
+    # Multimodal Vision OCR (Handwritten Images & Scanned PDFs via Google AI Studio Free Tier)
+    GEMINI_API_KEY: str = ""
+    GEMINI_VISION_MODEL: str = "gemini-3.5-flash-lite"
+
     # Track B: Vector Embeddings (100% Free Local FastEmbed - Zero API Keys, Zero Cost)
     EMBEDDING_PROVIDER: str = "fastembed"
     EMBEDDING_MODEL: str = "BAAI/bge-small-en-v1.5"

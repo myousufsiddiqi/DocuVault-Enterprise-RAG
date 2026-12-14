@@ -1,12 +1,16 @@
 from typing import List, Optional, Tuple
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AliasChoices, BaseModel, Field, model_validator
 
 
 class LineItemSchema(BaseModel):
-    description: str = Field(default="Item", description="Item or service")
-    quantity: float = Field(default=1.0, description="Qty")
-    unit_price: float = Field(default=0.0, description="Unit price")
-    total: float = Field(default=0.0, description="Line total")
+    description: str = Field(..., description="Item or service")
+    quantity: float = Field(..., description="Qty")
+    unit_price: float = Field(..., description="Unit price")
+    total: float = Field(
+        ...,
+        validation_alias=AliasChoices("total", "line_total", "amount"),
+        description="Line total (use key 'total')",
+    )
 
 
 class StrictLineItemSchema(LineItemSchema):

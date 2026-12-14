@@ -22,21 +22,21 @@ All requests to the DocuVault AI API accept the following standardized headers:
 ## 2. Ingestion & Extraction API
 
 ### `POST /api/v1/documents/ingest`
-Accepts an enterprise PDF in-memory, enforces the 30 MB security ceiling, buffers the byte stream into volatile Redis RAM, and triggers the asynchronous Celery pipeline (Track A Structured Extraction + Track B Vectorization).
+Accepts an enterprise PDF or handwritten/photo image (`.pdf`, `.png`, `.jpg`, `.jpeg`, `.webp`) in-memory, enforces the 30 MB security ceiling, buffers the byte stream into volatile Redis RAM, and triggers the asynchronous Celery pipeline (PyMuPDF or Gemini Vision OCR -> Track A Structured Extraction + Track B Vectorization).
 
 * **Protocol:** HTTP/1.1 or HTTP/2
 * **Method:** `POST`
 * **Content-Type:** `multipart/form-data`
 * **Response Status Codes:**
   * `202 Accepted` — Document queued for asynchronous ingestion.
-  * `400 Bad Request` — Non-PDF file extension or empty file payload.
+  * `400 Bad Request` — Unsupported file format or empty file payload.
   * `413 Payload Too Large` — File exceeds the 30 MB memory threshold.
   * `500 Internal Server Error` — Redis buffer failure.
 
 #### Request Parameters (Multipart Form)
 | Parameter | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `file` | `binary (PDF)` | **Required** | Raw PDF byte stream. Max size: 31,457,280 bytes (30 MB). |
+| `file` | `binary (PDF / PNG / JPG / WEBP)` | **Required** | Raw PDF or image byte stream. Max size: 31,457,280 bytes (30 MB). |
 
 #### Production `curl` Example
 ```bash
@@ -248,6 +248,60 @@ curl -X POST "http://localhost:8000/api/v1/documents/search" \
 
 ---
 
+## 3.5 Grounded AI Q&A API (AI Query Understanding + Cited Synthesis)
+
+### `POST /api/v1/documents/ask`
+Answers natural-language questions strictly grounded in the indexed document(s) (digital PDFs, scanned PDFs, or camera/handwritten photos):
+1. Checks the Redis semantic Q&A cache (`0` Groq tokens on hit).
+2. Sends the raw question to Groq AI first to fix spelling/grammar mistakes and rewrite it into a clean search query (`rewritten_query`).
+3. Runs Track B Hybrid RAG + FlashRank (filtering out `< 0.01` noise chunks) to retrieve the Top-K relevant passages.
+4. Synthesizes a concise, `[Page X]`-cited plain-text answer strictly from those excerpts.
+
+* **Method:** `POST`
+* **Content-Type:** `application/json`
+* **Response Status Codes:** `200 OK`, `422 Unprocessable Entity`, `500 Internal Server Error`
+
+#### Production `curl` Example
+```bash
+curl -X POST "http://localhost:8000/api/v1/documents/ask" \
+     -H "Content-Type: application/json" \
+     -H "X-Tenant-ID: a1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d" \
+     -d '{
+       "question": "wht srvce crdit if srvr down 45 min??",
+       "mode": "hybrid",
+       "document_id": "e4f5a6b7-c8d9-0e1f-2a3b-4c5d6e7f8a9b",
+       "top_k": 4,
+       "rerank": true,
+       "use_semantic_cache": true
+     }'
+```
+
+#### JSON Response Payload (`200 OK`)
+```json
+{
+  "question": "wht srvce crdit if srvr down 45 min??",
+  "rewritten_query": "service credit for 45 minute server downtime",
+  "answer": "The agreement provides a 10% service credit for any single unplanned outage exceeding 30 consecutive minutes, so a 45-minute outage qualifies upon written claim within 30 days [Page 2].",
+  "grounded": true,
+  "cache_hit": false,
+  "model_used": "openai/gpt-oss-120b",
+  "prompt_tokens": 450,
+  "completion_tokens": 237,
+  "generation_time_ms": 1507.34,
+  "total_time_ms": 1542.1,
+  "sources": [],
+  "search_telemetry": {
+    "dense_time_ms": 11.0,
+    "sparse_time_ms": 4.0,
+    "rrf_time_ms": 0.5,
+    "rerank_time_ms": 19.0,
+    "total_time_ms": 34.5
+  }
+}
+```
+
+---
+
 ## 4. Document Management & Administrative Endpoints
 
 ### `GET /api/v1/documents`
@@ -306,11 +360,14 @@ curl -X GET "http://localhost:8000/api/v1/health"
     "pgvector_version": "0.8.7"
   },
   "providers": {
+    "mode": "100% Free Tier ($0.00)",
     "extraction_provider": "groq",
-    "extraction_model": "llama-3.3-70b-versatile",
+    "extraction_model": "openai/gpt-oss-120b",
+    "vision_provider": "gemini",
+    "vision_model": "gemini-3.5-flash-lite",
     "embedding_provider": "fastembed",
     "embedding_model": "BAAI/bge-small-en-v1.5",
-    "embedding_dim": 384,
+    "embedding_dimensions": 384,
     "rerank_provider": "flashrank",
     "rerank_model": "ms-marco-MiniLM-L-12-v2"
   }

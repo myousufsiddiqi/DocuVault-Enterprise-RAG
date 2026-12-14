@@ -11,24 +11,21 @@
 
 <!-- Add 45-60s workbench demo GIF here -->
 
-A production-grade, **zero-disk I/O** Document Intelligence & Hybrid Retrieval-Augmented Generation (RAG) platform engineered for financial, legal, and compliance workflows. Instead of maintaining fragmented vector stores and search clusters, DocuVault AI unifies **deterministic LLM extraction**, **dense vector similarity (`pgvector` HNSW)**, **sparse lexical search (`TSVECTOR` + GIN)**, **Redis semantic caching**, and **local neural reranking** inside a single ACID-compliant PostgreSQL 16 architecture—paired with an **Angular 19 Zoneless** interactive workbench.
-
-An enterprise-grade Document Intelligence platform designed to solve the two fundamental document processing bottlenecks in fintech, legal, and procurement back-offices: **Hallucination in ledger arithmetic** and **recall failure in dense vector search**. 
-
-DocuVault AI implements a Zero-Disk In-Memory ingestion engine, a Self-Healing LLM Reflection Loop for deterministic data extraction, and a 4-Tier Hybrid RAG cascade with local cross-encoder reranking.
+A production-grade, **zero-disk I/O** Document Intelligence & Hybrid Retrieval-Augmented Generation (RAG) platform engineered for financial, legal, and compliance workflows. Instead of maintaining fragmented vector stores and search clusters, DocuVault AI unifies **multimodal Vision OCR** (digital PDFs, scanned PDFs, and handwritten/camera photos), **deterministic LLM extraction**, **dense vector similarity (`pgvector` HNSW)**, **sparse lexical search (`TSVECTOR` + GIN)**, **Redis semantic caching**, **local neural reranking**, and **AI-guided grounded Q&A** inside a single ACID-compliant PostgreSQL 16 architecture—paired with an **Angular 19 Zoneless** interactive workbench.
 
 ## Core Capabilities (Dual-Track Architecture)
 
-### Track A — Deterministic Structured Extraction (Zero-Hallucination Ledger)
-* **Strict Pydantic v2 Contracts (`Instructor` + Groq LPU):** Extracts typed relational payloads (invoices, line items, discounts, taxes, totals) directly into PostgreSQL `JSONB`.
+### Track A — Deterministic Structured Extraction & Zero-Disk Vision OCR
+* **Strict Pydantic v2 Contracts (`Instructor` JSON Mode + Groq LPU):** Extracts typed relational payloads (invoices, line items, discounts, taxes, totals) directly into PostgreSQL `JSONB`.
+* **Zero-Disk Gemini Vision OCR (`gemini-3.5-flash-lite`):** Digital PDFs parse locally with PyMuPDF (`0` vision tokens), while handwritten images, camera captures (`.png`/`.jpg`/`.webp`), and scanned PDFs are transcribed directly in RAM with Pillow EXIF auto-rotation and 2048px downscaling.
 * **Self-Healing Arithmetic Reflection Loop:** Automatically audits `qty * unit_price == line_total`, `sum(line_items) == subtotal`, and `subtotal + tax - discount == grand_total`. If an LLM produces an arithmetic mismatch, the validation error is injected back into the prompt context for autonomous self-correction.
-* **Resilient Non-Invoice Audit:** Gracefully falls back to non-throwing validation (`validation_passed=False`) for non-financial PDFs (contracts, specs, exams) without crashing ingestion.
+* **Resilient Non-Invoice Audit & SHA-256 Deduplication:** Gracefully flags non-financial PDFs (`validation_passed=False`) with zero wasted retries and reuses verified tenant extractions (`0` Groq tokens) on identical re-uploads.
 
-### Track B — 4-Stage Hybrid RAG & Interactive Search Debugger
-1. **Redis Semantic Caching:** Compares incoming query embeddings against cached queries (`>= 0.95` cosine similarity) for sub-10ms repeat retrieval.
-2. **Dense Semantic Retrieval:** Local CPU **FastEmbed** (`BAAI/bge-small-en-v1.5`, 384d ONNX) queried against a PostgreSQL `pgvector` **HNSW** cosine index.
-3. **Sparse Lexical Retrieval:** Native PostgreSQL `TSVECTOR` + **GIN** index (`websearch_to_tsquery`) for exact invoice IDs, compliance codes, and legal clause numbers.
-4. **Reciprocal Rank Fusion (RRF `k=60`) + FlashRank Cross-Encoder:** Fuses dense and sparse rankings and re-scores top candidates locally on CPU (`ms-marco-MiniLM-L-12-v2`) in ~15ms.
+### Track B — 4-Stage Hybrid RAG & Grounded AI Q&A (`/ask`)
+1. **Redis Semantic Caching:** Compares incoming query embeddings against cached queries (`>= 0.95` cosine similarity) for sub-10ms repeat retrieval and `0`-token Q&A hits.
+2. **AI Query Understanding & Rewriting:** For **Ask AI** (`POST /api/v1/documents/ask`), Groq normalizes typos, broken grammar, and abbreviations into a clean search query before retrieval.
+3. **Dense + Sparse Hybrid Search:** Combines local CPU **FastEmbed** (`BAAI/bge-small-en-v1.5`, 384d ONNX) against PostgreSQL `pgvector` **HNSW** with native PostgreSQL `TSVECTOR` + **GIN** (`websearch_to_tsquery`) fused via **Reciprocal Rank Fusion (RRF `k=60`)**.
+4. **FlashRank Cross-Encoder & Cited Synthesis:** Re-scores candidates locally on CPU (`ms-marco-MiniLM-L-12-v2`), filters out near-zero relevance noise (`< 0.01`), and feeds only Top-K verified chunks to Groq for concise `[Page X]`-cited answers.
 
 ---
 
@@ -123,6 +120,7 @@ DocuVault AI is architected for **SOC 2 Type II** and **GDPR** compliance:
 | **Invoice PDF (`INV-2026-9901`)** | `2415.7 ms` | `519 prompt / 360 completion` | `1 call / 0 retries` | `validation_passed=True` |
 | **Non-Invoice PDF** | `1218.1 ms` | `428 prompt / 241 completion` | `1 call / 0 retries` | `validation_passed=False` (zero wasted retries) |
 | **Duplicate Tenant Upload (SHA-256 hit)** | `0.0 ms` (LLM) | `0 Groq tokens` | `0 calls / 0 retries` | Reused stored extraction |
+| **Typo-Heavy Grounded Q&A (`/ask`)** | `1507.3 ms` | `450 prompt / 237 completion` | `2 calls (rewrite + answer)` | `grounded=True`, `[Page 2]` cited |
 
 ---
 
@@ -132,7 +130,7 @@ DocuVault AI is architected for **SOC 2 Type II** and **GDPR** compliance:
 1. **Configure Environment:**
    ```bash
    cp .env.example .env
-   # Add your free Groq API key from https://console.groq.com (optional — demo fallback works without one)
+   # Add your free Groq API key (https://console.groq.com) and Gemini API key (https://aistudio.google.com) for Vision OCR
    ```
 2. **Launch PostgreSQL 16 (`pgvector`), Redis 7, FastAPI Backend & Celery Worker:**
    ```bash
@@ -172,8 +170,10 @@ celery -A app.core.celery_app.celery_app worker --loglevel=info
 | `POSTGRES_SERVER` / `POSTGRES_PORT` | `db` / `5432` | PostgreSQL 16 + `pgvector` host & port |
 | `REDIS_URL` | `redis://redis:6379/0` | Celery broker, ephemeral upload buffer & semantic cache |
 | `DEFAULT_TENANT_ID` | `00000000-...-0001` | Default fallback UUID when `X-Tenant-ID` is omitted |
-| `GROQ_API_KEY` | `""` | Free-tier Groq API key (falls back to demo mode if empty) |
-| `GROQ_EXTRACTION_MODEL` | `openai/gpt-oss-120b` | Primary structured extraction model with auto-fallback |
+| `GROQ_API_KEY` | `""` | Free-tier Groq API key for Track A extraction & Grounded Q&A |
+| `GROQ_EXTRACTION_MODEL` | `openai/gpt-oss-120b` | Primary structured extraction & Q&A model with auto-fallback |
+| `GEMINI_API_KEY` | `""` | Optional Google AI Studio key for handwritten/scanned Vision OCR |
+| `GEMINI_VISION_MODEL` | `gemini-3.5-flash-lite` | Zero-disk Vision OCR model for images and scanned PDFs |
 | `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | Local FastEmbed ONNX model (384 dimensions) |
 | `RERANK_MODEL` | `ms-marco-MiniLM-L-12-v2` | Local FlashRank Cross-Encoder model |
 | `SEMANTIC_CACHE_THRESHOLD` | `0.95` | Minimum cosine similarity for Redis cache hits |
@@ -215,12 +215,12 @@ DocuVault AI/
 │   ├── app/
 │   │   ├── main.py                          # FastAPI entry point, CORS, telemetry & /health probe
 │   │   ├── database.py                      # Async SQLAlchemy 2.0 pool & tenant set_config()
-│   │   ├── api/v1/endpoints/documents.py    # Async 202 /ingest, /status, /search, CRUD endpoints
-│   │   ├── core/                            # Pydantic Settings & Celery broker config
+│   │   ├── api/v1/endpoints/documents.py    # Async 202 /ingest, /status, /search, /ask, CRUD endpoints
+│   │   ├── core/                            # Pydantic Settings, pooled Redis client & Celery broker config
 │   │   ├── models/document.py               # Multi-tenant ORM models (HNSW + GIN indexes)
-│   │   ├── schemas/                         # Dual-phase reflection schemas, search & telemetry contracts
-│   │   ├── services/                        # PyMuPDF, Chunking, FastEmbed, FlashRank, Extractor, RAG
-│   │   └── tasks/ingest_tasks.py            # Celery worker pipeline with Redis RAM eviction
+│   │   ├── schemas/                         # Dual-phase reflection schemas, search, Q&A & telemetry contracts
+│   │   ├── services/                        # PyMuPDF, Vision OCR, Chunking, FastEmbed, FlashRank, Extractor, RAG, QA
+│   │   └── tasks/ingest_tasks.py            # Celery worker pipeline (NullPool) with Redis RAM eviction
 │   └── tests/                               # Unit & mocked Redis/Postgres/Celery test suites
 ├── frontend/                                # Angular 19 Zoneless SPA (Signals + Tailwind CSS)
 ├── docker-compose.yml                       # PostgreSQL 16 (pgvector), Redis 7, FastAPI & Celery

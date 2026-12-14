@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import {
+  AskResponse,
   AsyncIngestResponse,
   SearchMode,
   SearchResponse,
@@ -54,6 +55,24 @@ export class ApiService {
     tenantId?: string
   ): Observable<SearchResponse> {
     return this.http.post<SearchResponse>(`${this.baseUrl}/documents/search`, params, {
+      headers: this.buildHeaders(tenantId),
+    });
+  }
+
+  /** Asks a natural-language question grounded strictly in Top-K retrieved document chunks. */
+  askDocument(
+    params: {
+      question: string;
+      mode: SearchMode;
+      tenant_id?: string;
+      document_id?: string;
+      top_k?: number;
+      rerank?: boolean;
+      use_semantic_cache?: boolean;
+    },
+    tenantId?: string
+  ): Observable<AskResponse> {
+    return this.http.post<AskResponse>(`${this.baseUrl}/documents/ask`, params, {
       headers: this.buildHeaders(tenantId),
     });
   }

@@ -24,7 +24,17 @@ class PDFService:
 
         for page_idx in range(total_pages):
             page = doc.load_page(page_idx)
-            page_text = page.get_text("text").strip()
+            # Extract layout blocks to preserve genuine paragraph boundaries (\n\n)
+            # instead of collapsing an entire page into one flat stream.
+            raw_blocks = page.get_text("blocks")
+            text_blocks = [
+                b for b in raw_blocks if len(b) >= 7 and b[6] == 0 and str(b[4]).strip()
+            ]
+            text_blocks.sort(key=lambda b: (round(float(b[1]), 1), round(float(b[0]), 1)))
+            paragraphs = [" ".join(str(b[4]).split()) for b in text_blocks]
+            page_text = "\n\n".join(p for p in paragraphs if p)
+            if not page_text:
+                page_text = page.get_text("text").strip()
             pages_data.append({
                 "page_number": page_idx + 1,
                 "text": page_text,
@@ -54,6 +64,27 @@ class PDFService:
             - content_hash (str): SHA-256 fingerprint for deduplication.
         """
         return await asyncio.to_thread(self._parse_bytes_sync, file_bytes)
+
+    @staticmethod
+    def _render_pages_png_sync(
+        file_bytes: bytes, max_pages: int = 5, dpi: int = 150
+    ) -> List[Tuple[int, bytes]]:
+        """Renders PDF pages directly to in-memory PNG bytes for scanned/handwritten Vision OCR."""
+        doc = pymupdf.open(stream=file_bytes, filetype="pdf")
+        rendered: List[Tuple[int, bytes]] = []
+        limit = min(doc.page_count, max_pages)
+        for page_idx in range(limit):
+            page = doc.load_page(page_idx)
+            pix = page.get_pixmap(dpi=dpi)
+            rendered.append((page_idx + 1, pix.tobytes("png")))
+        doc.close()
+        return rendered
+
+    async def render_pdf_pages_as_png_in_memory(
+        self, file_bytes: bytes, max_pages: int = 5, dpi: int = 150
+    ) -> List[Tuple[int, bytes]]:
+        """Asynchronously renders scanned PDF pages to PNG bytes strictly in RAM."""
+        return await asyncio.to_thread(self._render_pages_png_sync, file_bytes, max_pages, dpi)
 
 
 pdf_service = PDFService()

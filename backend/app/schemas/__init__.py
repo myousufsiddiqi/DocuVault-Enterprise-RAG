@@ -5,6 +5,8 @@ from app.schemas.extraction import (
     StrictLineItemSchema,
 )
 from app.schemas.search import (
+    AskRequest,
+    AskResponse,
     ChunkSearchResult,
     SearchMode,
     SearchRequest,
@@ -28,6 +30,8 @@ __all__ = [
     "ChunkSearchResult",
     "SearchResponse",
     "SearchTelemetry",
+    "AskRequest",
+    "AskResponse",
     "IngestTelemetry",
     "IngestResponse",
     "AsyncIngestResponse",

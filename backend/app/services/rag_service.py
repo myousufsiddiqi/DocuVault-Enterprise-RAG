@@ -266,6 +266,12 @@ class RAGService:
                     meta["rerank_score"] = round(float(item["score"]), 4)
                     final_list.append(meta)
 
+                # Filter out near-zero relevance filler chunks (e.g., Rerank: 0.000)
+                # while always preserving at least the top #1 candidate if any existed.
+                if final_list:
+                    relevant = [m for m in final_list if m["rerank_score"] >= 0.01]
+                    final_list = relevant if relevant else final_list[:1]
+
                 rerank_applied = True
             except Exception:
                 logger.warning(

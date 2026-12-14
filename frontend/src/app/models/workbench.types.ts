@@ -98,6 +98,21 @@ export interface SearchResponse {
   telemetry: SearchTelemetry;
 }
 
+export interface AskResponse {
+  question: string;
+  rewritten_query?: string;
+  answer: string;
+  grounded: boolean;
+  cache_hit: boolean;
+  model_used: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  generation_time_ms: number;
+  total_time_ms: number;
+  sources: ChunkSearchResult[];
+  search_telemetry: SearchTelemetry;
+}
+
 export interface SystemHealth {
   status: string;
   environment: string;

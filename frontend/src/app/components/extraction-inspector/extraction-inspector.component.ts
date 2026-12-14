@@ -115,12 +115,12 @@ import { WorkbenchStateService } from '../../services/workbench-state.service';
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-800/60">
-                  @for (item of doc.extraction.line_items; track item.description) {
+                  @for (item of doc.extraction.line_items; track $index) {
                     <tr class="hover:bg-slate-900/60 transition-colors">
                       <td class="py-2.5 px-3 font-medium text-slate-200">{{ item.description }}</td>
                       <td class="py-2.5 px-3 text-right font-mono text-slate-400">{{ item.quantity }}</td>
-                      <td class="py-2.5 px-3 text-right font-mono text-slate-400">\${{ item.unit_price.toFixed(2) }}</td>
-                      <td class="py-2.5 px-3 text-right font-mono font-semibold text-slate-100">\${{ item.total.toFixed(2) }}</td>
+                      <td class="py-2.5 px-3 text-right font-mono text-slate-400">{{ formatMoney(item.unit_price, doc.extraction.currency) }}</td>
+                      <td class="py-2.5 px-3 text-right font-mono font-semibold text-slate-100">{{ formatMoney(item.total, doc.extraction.currency) }}</td>
                     </tr>
                   }
                 </tbody>
@@ -131,21 +131,21 @@ import { WorkbenchStateService } from '../../services/workbench-state.service';
             <div class="p-3 bg-slate-950 border border-slate-800 rounded-lg flex justify-end space-x-6 text-xs font-mono">
               <div class="text-right">
                 <span class="text-slate-500 block">Subtotal:</span>
-                <span class="font-semibold text-slate-300">\${{ doc.extraction.subtotal.toFixed(2) }}</span>
+                <span class="font-semibold text-slate-300">{{ formatMoney(doc.extraction.subtotal, doc.extraction.currency) }}</span>
               </div>
               @if (doc.extraction.discount_amount && doc.extraction.discount_amount > 0) {
                 <div class="text-right">
                   <span class="text-slate-500 block">Discount:</span>
-                  <span class="font-semibold text-emerald-400">-\${{ doc.extraction.discount_amount.toFixed(2) }}</span>
+                  <span class="font-semibold text-emerald-400">-{{ formatMoney(doc.extraction.discount_amount, doc.extraction.currency) }}</span>
                 </div>
               }
               <div class="text-right">
                 <span class="text-slate-500 block">Tax:</span>
-                <span class="font-semibold text-slate-300">\${{ doc.extraction.tax_amount.toFixed(2) }}</span>
+                <span class="font-semibold text-slate-300">{{ formatMoney(doc.extraction.tax_amount, doc.extraction.currency) }}</span>
               </div>
               <div class="text-right">
                 <span class="text-slate-500 block">Grand Total:</span>
-                <span class="font-bold text-emerald-400 text-sm">\${{ doc.extraction.grand_total.toFixed(2) }}</span>
+                <span class="font-bold text-emerald-400 text-sm">{{ formatMoney(doc.extraction.grand_total, doc.extraction.currency) }}</span>
               </div>
             </div>
           } @else {
@@ -162,7 +162,7 @@ import { WorkbenchStateService } from '../../services/workbench-state.service';
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
           </svg>
           <p class="text-sm font-medium text-slate-400">No Document Ingested</p>
-          <p class="text-xs text-slate-600 mt-1">Upload a PDF on the left to inspect Pydantic-validated relational fields.</p>
+          <p class="text-xs text-slate-600 mt-1">Upload a PDF or photo/image on the left to inspect Pydantic-validated relational fields.</p>
         </div>
       }
     </div>
@@ -171,4 +171,17 @@ import { WorkbenchStateService } from '../../services/workbench-state.service';
 export class ExtractionInspectorComponent {
   state = inject(WorkbenchStateService);
   activeTab = signal<'table' | 'json'>('table');
+
+  formatMoney(amount: number, currency?: string): string {
+    const code = (currency || 'USD').toUpperCase();
+    const symbols: Record<string, string> = {
+      USD: '$',
+      EUR: '€',
+      GBP: '£',
+      JPY: '¥',
+      INR: '₹',
+    };
+    const prefix = symbols[code] ?? `${code} `;
+    return `${prefix}${amount.toFixed(2)}`;
+  }
 }

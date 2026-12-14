@@ -121,7 +121,7 @@ class ExtractorService:
         if self._instructor_client is None or self._loop is not current_loop:
             self._loop = current_loop
             self._client = AsyncGroq(api_key=settings.GROQ_API_KEY)
-            self._instructor_client = instructor.from_groq(self._client)
+            self._instructor_client = instructor.from_groq(self._client, mode=instructor.Mode.JSON)
 
         return self._instructor_client
 
@@ -187,9 +187,10 @@ class ExtractorService:
             {
                 "role": "system",
                 "content": (
-                    "Extract financial invoice fields strictly from the provided text. "
+                    "Extract financial invoice fields strictly from the provided text as JSON. "
                     "Never invent data: if the document is not an invoice, keep defaults (N/A, 0, []). "
-                    "Ensure qty*unit_price=total, sum(line_items)=subtotal, subtotal+tax-discount=grand_total."
+                    "For each line item use keys: description, quantity, unit_price, total. "
+                    "Ensure quantity*unit_price=total, sum(line_items)=subtotal, subtotal+tax-discount=grand_total."
                 ),
             },
             {

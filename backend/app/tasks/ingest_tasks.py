@@ -1,36 +1,83 @@
 import asyncio
+import hashlib
 import logging
 import time
-from typing import Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from uuid import UUID
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from app.core.celery_app import celery_app
+from app.core.config import settings
 from app.core.redis_client import get_redis_client
-from app.database import AsyncSessionLocal, set_session_tenant
+from app.database import set_session_tenant
 from app.models.document import Document, DocumentChunk, DocumentExtraction
 from app.schemas.extraction import InvoiceExtractionSchema
 from app.services.chunking_service import chunking_service
 from app.services.embedding_service import embedding_service
 from app.services.extractor_service import extractor_service
 from app.services.pdf_service import pdf_service
+from app.services.vision_service import vision_service
 
 logger = logging.getLogger("docuvault.tasks.ingest")
+
+_IMAGE_MIME_MAP: Dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+
+# Dedicated NullPool engine for Celery tasks: closes asyncpg sockets cleanly before
+# each asyncio.run() event loop exits (prevents 'Event loop is closed' / 'NoneType.send').
+_worker_engine = create_async_engine(
+    settings.async_database_url,
+    poolclass=NullPool,
+    echo=settings.DEBUG,
+    future=True,
+)
+WorkerSessionLocal: async_sessionmaker[AsyncSession] = async_sessionmaker(
+    bind=_worker_engine,
+    class_=AsyncSession,
+    autoflush=False,
+    autocommit=False,
+    expire_on_commit=False,
+)
+
+
+def _detect_image_mime(filename: str, file_bytes: bytes = b"") -> Optional[str]:
+    lower = filename.lower()
+    for ext, mime in _IMAGE_MIME_MAP.items():
+        if lower.endswith(ext):
+            return mime
+    # Secondary magic-byte sniff so images without extensions never crash PyMuPDF
+    if file_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if file_bytes.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(file_bytes) >= 12 and file_bytes[:4] == b"RIFF" and file_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    return None
 
 
 async def _find_cached_extraction(
     tenant_uuid: UUID, content_hash: str
 ) -> Optional[Tuple[InvoiceExtractionSchema, bool]]:
     """
-    Checks PostgreSQL for an already-extracted record with the exact same
-    (tenant_id, SHA-256 content_hash) so re-uploading identical PDFs consumes 0 LLM tokens.
+    Checks PostgreSQL for an already-extracted valid record with the exact same
+    (tenant_id, SHA-256 content_hash) so re-uploading identical documents consumes 0 LLM tokens.
     """
-    async with AsyncSessionLocal() as session:
+    async with WorkerSessionLocal() as session:
         await set_session_tenant(session, tenant_uuid)
         stmt = (
             select(DocumentExtraction)
             .join(Document, DocumentExtraction.document_id == Document.id)
-            .where(Document.tenant_id == tenant_uuid, Document.content_hash == content_hash)
+            .where(
+                Document.tenant_id == tenant_uuid,
+                Document.content_hash == content_hash,
+                DocumentExtraction.validation_passed.is_(True),
+            )
             .order_by(DocumentExtraction.created_at.desc())
             .limit(1)
         )
@@ -51,14 +98,56 @@ async def _async_ingest_pipeline(
     total_start = time.perf_counter()
     tenant_uuid = UUID(tenant_id_str)
     file_size_bytes = len(file_bytes)
+    vision_prompt_tokens = 0
+    vision_completion_tokens = 0
 
-    # 1. In-memory parsing with PyMuPDF (zero disk I/O)
+    # 1. Zero-Disk Parsing (PyMuPDF for digital PDFs; Gemini Vision ONLY for images / scanned PDFs)
     task_instance.update_state(
         state="PROCESSING",
         meta={"step": "parsing", "progress": 15, "filename": filename},
     )
     parse_start = time.perf_counter()
-    full_text, pages_data, page_count, content_hash = await pdf_service.extract_pdf_in_memory(file_bytes)
+    image_mime = _detect_image_mime(filename, file_bytes)
+
+    if image_mime is not None:
+        # Handwritten / photo image uploaded directly in RAM
+        content_hash = hashlib.sha256(file_bytes).hexdigest()
+        page_count = 1
+        task_instance.update_state(
+            state="PROCESSING",
+            meta={"step": "vision_ocr", "progress": 25, "filename": filename},
+        )
+        transcribed_text, v_in, v_out = await vision_service.transcribe_image(file_bytes, mime_type=image_mime)
+        vision_prompt_tokens += v_in
+        vision_completion_tokens += v_out
+        full_text = transcribed_text
+        pages_data: List[dict] = [
+            {"page_number": 1, "text": transcribed_text, "char_count": len(transcribed_text)}
+        ]
+    else:
+        full_text, pages_data, page_count, content_hash = await pdf_service.extract_pdf_in_memory(file_bytes)
+
+        # Fallback to Gemini Vision ONLY when a PDF has no embedded digital text layer (scanned/handwritten)
+        if len(full_text.strip()) < 30 and settings.GEMINI_API_KEY:
+            logger.info("Scanned/handwritten PDF detected ('%s'); routing pages to Gemini Vision OCR...", filename)
+            task_instance.update_state(
+                state="PROCESSING",
+                meta={"step": "vision_ocr", "progress": 25, "filename": filename},
+            )
+            rendered_pages = await pdf_service.render_pdf_pages_as_png_in_memory(file_bytes, max_pages=5, dpi=150)
+            ocr_pages: List[dict] = []
+            ocr_parts: List[str] = []
+            for p_num, png_bytes in rendered_pages:
+                p_text, v_in, v_out = await vision_service.transcribe_image(png_bytes, mime_type="image/png")
+                vision_prompt_tokens += v_in
+                vision_completion_tokens += v_out
+                ocr_pages.append({"page_number": p_num, "text": p_text, "char_count": len(p_text)})
+                if p_text:
+                    ocr_parts.append(p_text)
+            if ocr_parts:
+                full_text = "\n\n".join(ocr_parts)
+                pages_data = ocr_pages
+
     parse_time_ms = round((time.perf_counter() - parse_start) * 1000.0, 2)
 
     if not full_text.strip():
@@ -67,15 +156,15 @@ async def _async_ingest_pipeline(
     # 2. Track A: Structured Extraction (SHA-256 zero-token reuse OR single-pass Groq extraction)
     task_instance.update_state(
         state="PROCESSING",
-        meta={"step": "extracting", "progress": 40, "filename": filename},
+        meta={"step": "extracting", "progress": 45, "filename": filename},
     )
     cached_hit = await _find_cached_extraction(tenant_uuid, content_hash)
     if cached_hit is not None:
         extraction, validation_passed = cached_hit
         retries_used = 0
         extract_ms = 0.0
-        prompt_tokens = 0
-        completion_tokens = 0
+        prompt_tokens = vision_prompt_tokens
+        completion_tokens = vision_completion_tokens
         logger.info("Reused existing SHA-256 extraction for '%s' (0 Groq tokens spent).", filename)
     else:
         (
@@ -83,9 +172,11 @@ async def _async_ingest_pipeline(
             retries_used,
             extract_ms,
             validation_passed,
-            prompt_tokens,
-            completion_tokens,
+            groq_in,
+            groq_out,
         ) = await extractor_service.extract_with_telemetry(full_text)
+        prompt_tokens = vision_prompt_tokens + groq_in
+        completion_tokens = vision_completion_tokens + groq_out
     extraction_time_ms = round(extract_ms, 2)
 
     # 3. Track B: Chunking & Local FastEmbed Embeddings (384d)
@@ -107,7 +198,7 @@ async def _async_ingest_pipeline(
         state="PROCESSING",
         meta={"step": "persisting", "progress": 90, "filename": filename},
     )
-    async with AsyncSessionLocal() as session:
+    async with WorkerSessionLocal() as session:
         await set_session_tenant(session, tenant_uuid)
 
         db_document = Document(

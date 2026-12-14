@@ -136,6 +136,8 @@ async def health_check(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
             "mode": "100% Free Tier",
             "extraction_provider": settings.EXTRACTION_PROVIDER,
             "extraction_model": settings.GROQ_EXTRACTION_MODEL,
+            "vision_provider": "gemini" if settings.GEMINI_API_KEY else "disabled",
+            "vision_model": settings.GEMINI_VISION_MODEL,
             "embedding_provider": settings.EMBEDDING_PROVIDER,
             "embedding_model": settings.EMBEDDING_MODEL,
             "embedding_dimensions": settings.EMBEDDING_DIM,

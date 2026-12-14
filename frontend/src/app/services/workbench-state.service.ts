@@ -1,6 +1,7 @@
 import { Injectable, computed, signal, inject } from '@angular/core';
 import { ApiService } from './api.service';
 import {
+  AskResponse,
   ChunkSearchResult,
   IngestResponse,
   SearchMode,
@@ -20,6 +21,8 @@ export class WorkbenchStateService {
   readonly searchResults = signal<ChunkSearchResult[]>([]);
   readonly searchTelemetry = signal<SearchTelemetry | null>(null);
   readonly lastSearchCacheHit = signal<boolean>(false);
+  readonly askResponse = signal<AskResponse | null>(null);
+  readonly isAsking = signal<boolean>(false);
   readonly activeSearchMode = signal<SearchMode>('hybrid');
   readonly isIngesting = signal<boolean>(false);
   readonly ingestProgress = signal<number>(0);
@@ -30,6 +33,7 @@ export class WorkbenchStateService {
   readonly topK = signal<number>(5);
   readonly rerankEnabled = signal<boolean>(true);
   readonly semanticCacheEnabled = signal<boolean>(true);
+  private activePollTimer: ReturnType<typeof setInterval> | null = null;
 
   // Computed Derivations
   readonly hasDocument = computed(() => !!this.activeDocument());
@@ -76,17 +80,28 @@ export class WorkbenchStateService {
     this.semanticCacheEnabled.update((v) => !v);
   }
 
+  private clearPollTimer(): void {
+    if (this.activePollTimer !== null) {
+      clearInterval(this.activePollTimer);
+      this.activePollTimer = null;
+    }
+  }
+
   setTenantId(id: string): void {
+    this.clearPollTimer();
     this.activeTenantId.set(id);
     this.activeDocument.set(null);
     this.searchResults.set([]);
+    this.askResponse.set(null);
   }
 
   ingestFile(file: File): void {
+    this.clearPollTimer();
     this.isIngesting.set(true);
     this.ingestProgress.set(10);
     this.ingestStep.set('Buffering to Redis RAM & queuing Celery task...');
     this.errorMessage.set(null);
+    this.askResponse.set(null);
 
     this.api.startIngestion(file, this.activeTenantId()).subscribe({
       next: (asyncResp) => {
@@ -103,17 +118,28 @@ export class WorkbenchStateService {
   }
 
   private pollTaskStatus(taskId: string): void {
-    const intervalId = setInterval(() => {
+    this.clearPollTimer();
+    const pollStartedAt = Date.now();
+    const maxPollMs = 180_000;
+
+    this.activePollTimer = setInterval(() => {
+      if (Date.now() - pollStartedAt > maxPollMs) {
+        this.clearPollTimer();
+        this.errorMessage.set('Ingestion timed out waiting for background worker. Verify Celery is running.');
+        this.isIngesting.set(false);
+        return;
+      }
+
       this.api.getTaskStatus(taskId).subscribe({
         next: (statusResp) => {
           if (statusResp.status === 'SUCCESS' && statusResp.result) {
-            clearInterval(intervalId);
+            this.clearPollTimer();
             this.activeDocument.set(statusResp.result);
             this.ingestProgress.set(100);
             this.ingestStep.set('Completed');
             this.isIngesting.set(false);
           } else if (statusResp.status === 'FAILURE') {
-            clearInterval(intervalId);
+            this.clearPollTimer();
             this.errorMessage.set(statusResp.error || 'Ingestion failed in background worker');
             this.isIngesting.set(false);
           } else if (statusResp.status === 'PROCESSING') {
@@ -122,7 +148,7 @@ export class WorkbenchStateService {
           }
         },
         error: () => {
-          clearInterval(intervalId);
+          this.clearPollTimer();
           this.errorMessage.set('Lost connection to task status monitor');
           this.isIngesting.set(false);
         },
@@ -135,6 +161,7 @@ export class WorkbenchStateService {
 
     this.isSearching.set(true);
     this.errorMessage.set(null);
+    this.askResponse.set(null);
 
     const docId = this.activeDocument()?.document_id;
 
@@ -162,6 +189,43 @@ export class WorkbenchStateService {
           const detail = err?.error?.detail || err?.message || 'Search execution failed';
           this.errorMessage.set(detail);
           this.isSearching.set(false);
+        },
+      });
+  }
+
+  askQuestion(question: string): void {
+    if (!question.trim()) return;
+
+    this.isAsking.set(true);
+    this.errorMessage.set(null);
+
+    const docId = this.activeDocument()?.document_id;
+
+    this.api
+      .askDocument(
+        {
+          question: question.trim(),
+          mode: this.activeSearchMode(),
+          tenant_id: this.activeTenantId(),
+          document_id: docId,
+          top_k: Math.min(this.topK(), 4),
+          rerank: this.rerankEnabled(),
+          use_semantic_cache: this.semanticCacheEnabled(),
+        },
+        this.activeTenantId()
+      )
+      .subscribe({
+        next: (resp) => {
+          this.askResponse.set(resp);
+          this.searchResults.set(resp.sources);
+          this.searchTelemetry.set(resp.search_telemetry);
+          this.lastSearchCacheHit.set(resp.cache_hit);
+          this.isAsking.set(false);
+        },
+        error: (err) => {
+          const detail = err?.error?.detail || err?.message || 'AI Q&A execution failed';
+          this.errorMessage.set(detail);
+          this.isAsking.set(false);
         },
       });
   }

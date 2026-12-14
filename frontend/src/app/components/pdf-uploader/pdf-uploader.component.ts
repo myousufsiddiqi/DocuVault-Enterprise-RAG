@@ -13,7 +13,7 @@ import { WorkbenchStateService } from '../../services/workbench-state.service';
           <svg class="w-4 h-4 text-indigo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
           </svg>
-          In-Memory PDF Ingestion
+          In-Memory Document & Vision Ingestion
         </h2>
         <span class="text-[11px] text-slate-500 font-mono">Zero Disk I/O (Direct RAM Stream)</span>
       </div>
@@ -31,7 +31,15 @@ import { WorkbenchStateService } from '../../services/workbench-state.service';
         <input
           #fileInput
           type="file"
-          accept=".pdf"
+          accept=".pdf,.png,.jpg,.jpeg,.webp"
+          class="hidden"
+          (change)="onFileSelected($event)"
+        />
+        <input
+          #cameraInput
+          type="file"
+          accept="image/*"
+          capture="environment"
           class="hidden"
           (change)="onFileSelected($event)"
         />
@@ -58,9 +66,16 @@ import { WorkbenchStateService } from '../../services/workbench-state.service';
               </svg>
             </div>
             <p class="text-sm font-medium text-slate-300">
-              Drag & drop enterprise PDF here, or <span class="text-indigo-400 underline">browse</span>
+              Drag & drop PDF or handwritten image here, or <span class="text-indigo-400 underline">browse</span>
             </p>
-            <p class="text-xs text-slate-500 mt-1">Invoices, financial reports, vendor statements (Max 30 MB)</p>
+            <p class="text-xs text-slate-500 mt-1">Digital/scanned PDFs &amp; PNG/JPG/WEBP images (Max 30 MB)</p>
+            <button
+              type="button"
+              (click)="$event.stopPropagation(); cameraInput.click()"
+              class="mt-3 px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 font-medium transition-colors"
+            >
+              Scan with Camera / Photo
+            </button>
           </div>
         }
       </div>
@@ -107,8 +122,13 @@ export class PdfUploaderComponent {
 
     if (event.dataTransfer?.files && event.dataTransfer.files.length > 0) {
       const file = event.dataTransfer.files[0];
-      if (file.type === 'application/pdf' || file.name.endsWith('.pdf')) {
+      const lower = file.name.toLowerCase();
+      const allowedExt = ['.pdf', '.png', '.jpg', '.jpeg', '.webp'].some((ext) => lower.endsWith(ext));
+      const allowedMime = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'].includes(file.type);
+      if (allowedExt || allowedMime) {
         this.state.ingestFile(file);
+      } else {
+        this.state.errorMessage.set('Unsupported file format. Please upload PDF, PNG, JPG, or WEBP.');
       }
     }
   }
@@ -117,6 +137,7 @@ export class PdfUploaderComponent {
     const input = event.target as HTMLInputElement;
     if (input.files && input.files.length > 0) {
       this.state.ingestFile(input.files[0]);
+      input.value = '';
     }
   }
 }

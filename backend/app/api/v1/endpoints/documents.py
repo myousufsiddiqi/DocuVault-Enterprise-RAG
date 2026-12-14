@@ -13,8 +13,9 @@ from app.core.config import settings
 from app.core.redis_client import get_redis_client
 from app.database import get_db, set_session_tenant
 from app.models.document import Document, DocumentChunk
-from app.schemas.search import SearchRequest, SearchResponse
+from app.schemas.search import AskRequest, AskResponse, SearchRequest, SearchResponse
 from app.schemas.telemetry import AsyncIngestResponse, TaskStatusResponse
+from app.services.qa_service import qa_service
 from app.services.rag_service import rag_service
 from app.tasks.ingest_tasks import ingest_document_task
 
@@ -23,6 +24,13 @@ router = APIRouter(prefix="/documents", tags=["Documents & RAG"])
 
 MAX_FILE_SIZE_BYTES = 30 * 1024 * 1024  # 30 MB RAM ceiling
 CHUNK_STREAM_SIZE = 1024 * 1024  # 1 MB streaming window
+SUPPORTED_EXTENSIONS = (".pdf", ".png", ".jpg", ".jpeg", ".webp")
+SUPPORTED_CONTENT_TYPES = {
+    "application/pdf",
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+}
 
 
 def _buffer_upload_in_redis_sync(redis_key: str, file_bytes: bytes, ttl_seconds: int = 3600) -> None:
@@ -78,11 +86,16 @@ async def ingest_document(
     """
     tenant_id = x_tenant_id or UUID(settings.DEFAULT_TENANT_ID)
 
-    filename = file.filename or "untitled.pdf"
-    if not filename.lower().endswith(".pdf") and file.content_type != "application/pdf":
+    default_ext = {
+        "image/png": ".png",
+        "image/jpeg": ".jpg",
+        "image/webp": ".webp",
+    }.get(file.content_type or "", ".pdf")
+    filename = file.filename or f"untitled{default_ext}"
+    if not filename.lower().endswith(SUPPORTED_EXTENSIONS) and file.content_type not in SUPPORTED_CONTENT_TYPES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid file format. Only PDF files are supported.",
+            detail="Invalid file format. Supported formats: PDF, PNG, JPG, JPEG, WEBP.",
         )
 
     byte_chunks: List[bytes] = []
@@ -180,6 +193,35 @@ async def search_documents(
     return await rag_service.execute_search(
         db=db,
         query=payload.query,
+        tenant_id=tenant_id,
+        mode=payload.mode,
+        document_id=payload.document_id,
+        top_k=payload.top_k,
+        rerank=payload.rerank,
+        use_semantic_cache=payload.use_semantic_cache,
+    )
+
+
+@router.post(
+    "/ask",
+    response_model=AskResponse,
+    summary="Ask a natural-language question answered strictly from retrieved cited document chunks.",
+)
+async def ask_document(
+    payload: AskRequest,
+    x_tenant_id: Optional[UUID] = Header(None, alias="X-Tenant-ID", description="Tenant UUID for isolation"),
+    db: AsyncSession = Depends(get_db),
+) -> AskResponse:
+    """
+    Grounded RAG Q&A (Track B Retrieval + Groq Generation):
+    Retrieves Top-K cited passages via Hybrid RAG + FlashRank and synthesizes a
+    concise, page-cited answer with Redis semantic caching.
+    """
+    tenant_id = payload.tenant_id or x_tenant_id or UUID(settings.DEFAULT_TENANT_ID)
+
+    return await qa_service.ask_question(
+        db=db,
+        question=payload.question,
         tenant_id=tenant_id,
         mode=payload.mode,
         document_id=payload.document_id,

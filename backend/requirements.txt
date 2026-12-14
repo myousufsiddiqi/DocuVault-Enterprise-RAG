@@ -18,6 +18,7 @@ redis>=5.0.0
 
 # PDF Ingestion & Streaming (In-Memory Processing)
 pymupdf>=1.24.10
+pillow>=10.0.0
 
 # LLM Orchestration & Structured Extraction (100% Free Groq Cloud Tier)
 instructor>=1.4.3
