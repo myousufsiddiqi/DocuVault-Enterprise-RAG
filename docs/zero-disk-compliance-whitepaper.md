@@ -55,7 +55,7 @@ DOCUVAULT AI ZERO-DISK PIPELINE (SECURE):
 [Celery Background Worker]
      │ ── Pulled directly into volatile RAM
      ▼
-[PyMuPDF In-Memory Engine] ── fitz.open(stream=BytesIO(payload), filetype="pdf")
+[PyMuPDF In-Memory Engine] ── pymupdf.open(stream=file_bytes, filetype="pdf")
      │
      ├─────────────────────────────────────────┐
      ▼                                         ▼
@@ -69,7 +69,7 @@ DOCUVAULT AI ZERO-DISK PIPELINE (SECURE):
 ```
 
 #### A. Zero-Disk Chunked Streaming (1 MB Window, 30 MB RAM Ceiling)
-The HTTP upload endpoint ([`POST /api/v1/documents/ingest`](file:///c:/Users/myous/OneDrive/Documents/DocuVault%20AI/docs/api-contracts.md)) consumes multipart data through an explicit async byte-streaming loop:
+The HTTP upload endpoint ([`POST /api/v1/documents/ingest`](api-contracts.md)) consumes multipart data through an explicit async byte-streaming loop:
 * **Bounded Allocation:** Uploaded files are consumed in strictly sized 1 MB (`1024 * 1024`) byte chunks.
 * **Denial-of-Service (DoS) Circuit Breaker:** Total read bytes are tracked against a hard ceiling of 30 MB (`MAX_FILE_SIZE_BYTES`). If an upload exceeds this limit, the connection is instantly aborted with `HTTP 413 Payload Too Large`, dropping allocated RAM without flushing to disk.
 
@@ -83,10 +83,10 @@ To decouple compute-intensive LLM extraction and vector generation from synchron
 Rather than passing a file path to native bindings, DocuVault AI interfaces with the MuPDF C-library exclusively through in-memory memoryview buffers:
 ```python
 # Guaranteed zero disk read/write
-doc = fitz.open(stream=file_bytes, filetype="pdf")
-for page_index in range(len(doc)):
-    page = doc[page_index]
-    page_text = page.get_text("text")
+doc = pymupdf.open(stream=file_bytes, filetype="pdf")
+for page_idx in range(doc.page_count):
+    page = doc.load_page(page_idx)
+    blocks = page.get_text("blocks")
 doc.close()
 ```
 The PDF stream is parsed directly in memory. When the parsing context exits, Python garbage collection and PyMuPDF's C-allocators release the memory pages back to the process pool.

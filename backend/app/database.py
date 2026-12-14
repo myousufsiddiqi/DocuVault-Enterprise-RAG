@@ -88,6 +88,31 @@ async def init_db_extensions() -> None:
         logger.info("Ensuring all relational tables and vector indexes exist...")
         await conn.run_sync(Base.metadata.create_all)
 
+        # Enforce PostgreSQL Row-Level Security (RLS) policies bound to app.current_tenant_id
+        for table_name in ("documents", "document_chunks", "document_extractions"):
+            await conn.execute(text(f"ALTER TABLE {table_name} ENABLE ROW LEVEL SECURITY;"))
+            await conn.execute(
+                text(
+                    f"""
+                    DO $$
+                    BEGIN
+                        IF NOT EXISTS (
+                            SELECT 1 FROM pg_policies
+                            WHERE schemaname = current_schema()
+                              AND tablename = '{table_name}'
+                              AND policyname = 'tenant_isolation_{table_name}'
+                        ) THEN
+                            CREATE POLICY tenant_isolation_{table_name} ON {table_name}
+                                USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid)
+                                WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
+                        END IF;
+                    END
+                    $$;
+                    """
+                )
+            )
+        logger.info("PostgreSQL Row-Level Security (RLS) tenant isolation policies verified.")
+
         result = await conn.execute(
             text("SELECT extname, extversion FROM pg_extension WHERE extname = 'vector';")
         )

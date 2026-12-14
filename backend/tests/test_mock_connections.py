@@ -4,7 +4,7 @@ import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 from fastapi.testclient import TestClient
 
-from app.database import get_db, set_session_tenant
+from app.database import get_db, init_db_extensions, set_session_tenant
 from app.main import app
 from app.schemas.search import ChunkSearchResult, SearchMode, SearchResponse, SearchTelemetry
 from app.services.qa_service import qa_service
@@ -466,6 +466,35 @@ def test_flashrank_filters_near_zero_noise_chunks():
     assert resp.results[0].rerank_score == 0.87
 
 
+def test_init_db_extensions_applies_rls_policies():
+    """Verifies startup DB initialization enables pgvector and applies RLS policies to all 3 tenant tables."""
+    executed_sql = []
+
+    async def fake_execute(stmt, *args, **kwargs):
+        executed_sql.append(str(stmt))
+        res = MagicMock()
+        res.fetchone.return_value = ("vector", "0.8.7")
+        return res
+
+    mock_conn = AsyncMock()
+    mock_conn.execute = AsyncMock(side_effect=fake_execute)
+    mock_conn.run_sync = AsyncMock()
+
+    mock_begin_cm = AsyncMock()
+    mock_begin_cm.__aenter__.return_value = mock_conn
+    mock_engine = MagicMock()
+    mock_engine.begin.return_value = mock_begin_cm
+
+    with patch("app.database.engine", mock_engine):
+        asyncio.run(init_db_extensions())
+
+    combined = "\n".join(executed_sql)
+    assert "CREATE EXTENSION IF NOT EXISTS vector" in combined
+    for table in ("documents", "document_chunks", "document_extractions"):
+        assert f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY" in combined
+        assert f"CREATE POLICY tenant_isolation_{table}" in combined
+
+
 if __name__ == "__main__":
     test_mock_redis_buffering()
     test_mock_postgres_session_and_tenant_isolation()
@@ -479,4 +508,5 @@ if __name__ == "__main__":
     test_ask_endpoint_returns_grounded_answer_with_mocked_rag_and_groq()
     test_ask_service_skips_answer_synthesis_when_no_chunks_found()
     test_flashrank_filters_near_zero_noise_chunks()
-    print("--- All Mock Connection, RAG Guard, Vision & Grounded Q&A Tests Passed ---")
+    test_init_db_extensions_applies_rls_policies()
+    print("--- All Mock Connection, RAG Guard, Vision, Grounded Q&A & RLS Tests Passed ---")

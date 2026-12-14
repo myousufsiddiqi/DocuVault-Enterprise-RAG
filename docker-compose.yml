@@ -23,15 +23,14 @@ services:
     networks:
       - docuvault_network
 
-  # 2. Redis 7 (In-Memory Buffer & Celery Broker)
+  # 2. Redis 7 (Strictly Volatile In-Memory Buffer, Cache & Celery Broker — Zero Disk Persistence)
   redis:
     image: redis:7-alpine
     container_name: docuvault_redis
     restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports:
       - "6379:6379"
-    volumes:
-      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -104,8 +103,6 @@ services:
 volumes:
   pgdata:
     name: docuvault_pgdata
-  redis_data:
-    name: docuvault_redis_data
 
 networks:
   docuvault_network:
