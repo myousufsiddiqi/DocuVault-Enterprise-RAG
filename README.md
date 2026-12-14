@@ -9,8 +9,6 @@
 ![Angular 19 Zoneless](https://img.shields.io/badge/Angular_19-Zoneless_Signals-DD0031?logo=angular&logoColor=white)
 ![Zero Cost Stack](https://img.shields.io/badge/AI_Cost-$0.00_Free_Tier-10B981)
 
-<!-- Add 45-60s workbench demo GIF here -->
-
 A production-grade, **zero-disk I/O** Document Intelligence & Hybrid Retrieval-Augmented Generation (RAG) platform engineered for financial, legal, and compliance workflows. Instead of maintaining fragmented vector stores and search clusters, DocuVault AI unifies **multimodal Vision OCR** (digital PDFs, scanned PDFs, and handwritten/camera photos), **deterministic LLM extraction**, **dense vector similarity (`pgvector` HNSW)**, **sparse lexical search (`TSVECTOR` + GIN)**, **Redis semantic caching**, **local neural reranking**, and **AI-guided grounded Q&A** inside a single ACID-compliant PostgreSQL 16 architecture—paired with an **Angular 19 Zoneless** interactive workbench.
 
 ## Core Capabilities (Dual-Track Architecture)
@@ -34,23 +32,25 @@ A production-grade, **zero-disk I/O** Document Intelligence & Hybrid Retrieval-A
 ```mermaid
 flowchart TB
     subgraph Client ["Frontend Layer (Angular 19 Zoneless + Signals)"]
-        UI["Split-Screen Workbench UI (Tailwind CSS)"]
+        UI["Split-Screen Workbench UI + Camera Scan (Tailwind CSS)"]
     end
 
     subgraph Gateway ["API Gateway (FastAPI Async)"]
         Ingest["POST /api/v1/documents/ingest (1MB RAM Stream, 30MB Ceiling)"]
         Status["GET /api/v1/documents/status/{task_id}"]
         Search["POST /api/v1/documents/search (X-Tenant-ID Scoped)"]
+        Ask["POST /api/v1/documents/ask (AI Query Rewrite + Grounded Q&A)"]
     end
 
-    subgraph Ephemeral ["Volatile RAM Layer (Redis 7)"]
+    subgraph Ephemeral ["Volatile RAM-Only Layer (Redis 7: --save '' --appendonly no)"]
         Buffer[("Upload RAM Buffer (3600s TTL)")]
-        SemCache[("Semantic Vector Cache (>=0.95)")]
+        SemCache[("Semantic Search & Q&A Cache (>=0.95)")]
     end
 
     subgraph Worker ["Async Processing Layer (Celery Worker)"]
-        PyMuPDF["PyMuPDF In-Memory Parser (Zero Disk I/O)"]
-        TrackA["Track A: Instructor + Pydantic Reflection Loop"]
+        PyMuPDF["PyMuPDF Layout Parser (Digital PDFs — 0 Vision Tokens)"]
+        VisionOCR["Gemini Vision OCR Fallback (Images & Scanned PDFs)"]
+        TrackA["Track A: Instructor JSON + Pydantic Reflection Loop"]
         Chunk["LangChain Recursive Splitter (800/150)"]
         Embed["FastEmbed ONNX CPU (384d)"]
     end
@@ -59,31 +59,39 @@ flowchart TB
         HNSW["pgvector HNSW Cosine Index"]
         GIN["PostgreSQL GIN TSVECTOR Index"]
         RRF["Reciprocal Rank Fusion (k=60)"]
-        FlashRank["FlashRank Cross-Encoder (CPU)"]
+        FlashRank["FlashRank Cross-Encoder (CPU, Noise Filter >=0.01)"]
     end
 
-    subgraph Storage ["Single-Engine Database (PostgreSQL 16)"]
-        DB[("PostgreSQL 16 + pgvector\nMulti-Tenant Isolated")]
+    subgraph Storage ["Single-Engine Database (PostgreSQL 16 + RLS)"]
+        DB[("PostgreSQL 16 + pgvector\nMulti-Tenant RLS Policies")]
     end
 
-    subgraph LLM ["Inference Tier"]
-        Groq["Groq LPU Cloud (Free Tier)"]
+    subgraph LLM ["Inference Tier (Free Tier)"]
+        Groq["Groq LPU Cloud (openai/gpt-oss-120b)"]
+        Gemini["Google AI Studio (gemini-3.5-flash-lite)"]
     end
 
     UI -- "202 Accepted" --> Ingest
     Ingest --> Buffer
     Buffer --> PyMuPDF
-    PyMuPDF --> TrackA
-    PyMuPDF --> Chunk --> Embed
+    Buffer -. "Image / Scanned PDF" .-> VisionOCR
+    VisionOCR <-->|"In-Memory Base64 OCR"| Gemini
+    PyMuPDF & VisionOCR --> TrackA
+    PyMuPDF & VisionOCR --> Chunk --> Embed
     TrackA <-->|"Self-Healing Math Audit"| Groq
     TrackA & Embed -- "Atomic Tenant Transaction" --> DB
     UI -. "Poll Progress" .-> Status
 
     UI --> Search
-    Search --> SemCache
+    UI --> Ask
+    Search & Ask --> SemCache
+    Ask -. "Stage 1: Typo & Intent Rewrite" .-> Groq
     SemCache -. "Cache Miss" .-> HNSW & GIN
     DB --> HNSW & GIN
-    HNSW & GIN --> RRF --> FlashRank --> UI
+    HNSW & GIN --> RRF --> FlashRank
+    FlashRank --> UI
+    FlashRank -- "Top-K Cited Chunks" --> Groq
+    Groq -- "[Page X] Grounded Answer" --> UI
 ```
 
 ---
@@ -91,8 +99,8 @@ flowchart TB
 ## Security, Zero-Disk Compliance & Documentation
 
 DocuVault AI is architected for **SOC 2 Type II** and **GDPR** compliance:
-* **Zero-Disk In-Memory Processing:** Uploaded PDFs are streamed in 1 MB RAM chunks (with a hard 30 MB HTTP 413 circuit breaker), buffered ephemerally in Redis RAM, parsed directly from memory via PyMuPDF, and evicted in a `finally` block. Zero files are written to host disk.
-* **Multi-Tenant Isolation:** Every API endpoint and database query enforces `X-Tenant-ID` UUID scoping and sets PostgreSQL transaction-local context via `SELECT set_config('app.current_tenant_id', :tenant_id, true)`.
+* **Zero-Disk In-Memory Processing:** Uploaded PDFs and images are streamed in 1 MB RAM chunks (with a hard 30 MB HTTP 413 circuit breaker), buffered ephemerally in volatile RAM-only Redis (`--save "" --appendonly no`, no disk volume), parsed directly from memory via PyMuPDF/Pillow, and evicted in a `finally` block. Zero application-level files are written to host disk (volatile RAM-only Redis + in-memory PyMuPDF/Pillow streams).
+* **Multi-Tenant Isolation & PostgreSQL RLS:** Every API endpoint and database query enforces `X-Tenant-ID` UUID scoping, sets PostgreSQL transaction-local context via `SELECT set_config('app.current_tenant_id', :tenant_id, true)`, and enforces PostgreSQL Row-Level Security (`ENABLE ROW LEVEL SECURITY` + `CREATE POLICY` across `documents`, `document_chunks`, and `document_extractions` in `backend/app/database.py`).
 * **GDPR Right to Erasure:** `DELETE /api/v1/documents/{document_id}` cascades across metadata, vector chunks, and extractions in one ACID transaction.
 
 | Document | Description |
@@ -102,11 +110,11 @@ DocuVault AI is architected for **SOC 2 Type II** and **GDPR** compliance:
 
 ---
 
-## Performance Benchmarks (CPU-Only Free Tier)
+## Performance Benchmarks (CPU-Only Free Tier — Typical Stage Estimates)
 
 | Pipeline Stage | Engine / Hardware | Typical Latency | API Cost |
 | :--- | :--- | :---: | :---: |
-| **In-Memory PDF Parsing** | PyMuPDF (`fitz`) RAM stream | `< 25 ms` | `$0.00` |
+| **In-Memory PDF Parsing** | PyMuPDF (`pymupdf`) RAM stream | `< 25 ms` | `$0.00` |
 | **Dense Vector Embedding** | FastEmbed (`bge-small-en-v1.5`, 384d ONNX) | `~45 ms` | `$0.00` |
 | **Hybrid SQL Search (HNSW + GIN)** | PostgreSQL 16 + `pgvector` | `10 – 25 ms` | `$0.00` |
 | **Neural Cross-Encoder Rerank** | FlashRank (`ms-marco-MiniLM-L-12-v2`) | `~15 ms` | `$0.00` |
@@ -183,8 +191,8 @@ celery -A app.core.celery_app.celery_app worker --loglevel=info
 ## Testing & CI/CD
 
 Every push and pull request to `main` executes [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml) with two parallel jobs:
-* **Backend CI:** Python 3.12, `ruff` AST linting (`E, F, W`), and `pytest` (strict/resilient Pydantic arithmetic tests, in-memory PDF/chunking tests, and mocked Redis/PostgreSQL/Celery integration tests).
-* **Frontend CI:** Node.js 20, `npm ci`, unit test verification, and Angular production bundle build (`npm run build`).
+* **Backend CI:** Python 3.12, `ruff` AST linting (`E, F, W`), and **17 Pytest tests** (strict/resilient Pydantic arithmetic tests, in-memory PDF/chunking tests, PostgreSQL RLS initialization, Gemini Vision OCR, AI-guided grounded Q&A, and mocked Redis/PostgreSQL/Celery integration tests).
+* **Frontend CI:** Node.js 20, `npm ci`, and Angular 19 production bundle build (`npm run build`).
 
 Run locally:
 ```bash
@@ -214,15 +222,15 @@ DocuVault AI/
 │   ├── requirements.txt                     # Pinned async FastAPI, pgvector, Celery, FastEmbed, FlashRank
 │   ├── app/
 │   │   ├── main.py                          # FastAPI entry point, CORS, telemetry & /health probe
-│   │   ├── database.py                      # Async SQLAlchemy 2.0 pool & tenant set_config()
+│   │   ├── database.py                      # Async SQLAlchemy 2.0 pool, tenant set_config() & PostgreSQL RLS policies
 │   │   ├── api/v1/endpoints/documents.py    # Async 202 /ingest, /status, /search, /ask, CRUD endpoints
 │   │   ├── core/                            # Pydantic Settings, pooled Redis client & Celery broker config
 │   │   ├── models/document.py               # Multi-tenant ORM models (HNSW + GIN indexes)
 │   │   ├── schemas/                         # Dual-phase reflection schemas, search, Q&A & telemetry contracts
 │   │   ├── services/                        # PyMuPDF, Vision OCR, Chunking, FastEmbed, FlashRank, Extractor, RAG, QA
 │   │   └── tasks/ingest_tasks.py            # Celery worker pipeline (NullPool) with Redis RAM eviction
-│   └── tests/                               # Unit & mocked Redis/Postgres/Celery test suites
+│   └── tests/                               # 17 unit & mocked Redis/Postgres/RLS/Vision/Q&A test suites
 ├── frontend/                                # Angular 19 Zoneless SPA (Signals + Tailwind CSS)
-├── docker-compose.yml                       # PostgreSQL 16 (pgvector), Redis 7, FastAPI & Celery
+├── docker-compose.yml                       # PostgreSQL 16 (pgvector), volatile RAM-only Redis 7 (--save "" --appendonly no), FastAPI & Celery
 └── .env.example                             # Template environment configuration
 ```
